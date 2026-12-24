@@ -1,0 +1,1063 @@
+<!DOCTYPE html>
+<html lang="ru" class="dark">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#1a1d1a" />
+    <title>Полевой-1 — Тактическая Рация</title>
+    
+    <!-- CDN: React, ReactDOM, Babel -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- CDN: Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- CDN: Leaflet -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    
+    <!-- CDN: Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    
+    <!-- CDN: Шрифты -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=Share+Tech+Mono&display=swap" rel="stylesheet" />
+    
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        hull: '#1a1d1a',
+                        'hull-light': '#2a2d25',
+                        khaki: '#4a5038',
+                        amber: '#ff8a1e',
+                        'amber-glow': '#ffb347',
+                        tactical: '#00ff41',
+                        blood: '#ff2a2a'
+                    },
+                    fontFamily: {
+                        mono: ['"JetBrains Mono"', 'ui-monospace', 'monospace'],
+                        tactical: ['"Share Tech Mono"', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+    
+    <style>
+        html, body, #root {
+            height: 100%;
+            overflow: hidden;
+            background: #1a1d1a;
+            touch-action: manipulation;
+            -webkit-tap-highlight-color: transparent;
+        }
+        
+        body {
+            font-family: 'JetBrains Mono', monospace;
+            color: #00ff41;
+            user-select: none;
+            overscroll-behavior: none;
+        }
+        
+        .tactical-grid {
+            background-image:
+                linear-gradient(rgba(0, 255, 65, 0.04) 1px, transparent 1px),
+                linear-gradient(90deg, rgba(0, 255, 65, 0.04) 1px, transparent 1px);
+            background-size: 24px 24px;
+        }
+        
+        .crt-display {
+            background:
+                repeating-linear-gradient(
+                    0deg,
+                    rgba(0,0,0,0.15),
+                    rgba(0,0,0,0.15) 1px,
+                    transparent 1px,
+                    transparent 3px
+                ),
+                radial-gradient(ellipse at center, #0a1a0a 0%, #000 100%);
+        }
+        
+        @keyframes pulse-red {
+            0%, 100% { opacity: 0.6; transform: scale(1); }
+            50% { opacity: 1; transform: scale(1.05); }
+        }
+        .pulse-red { animation: pulse-red 1.2s ease-in-out infinite; }
+        
+        @keyframes blink-red {
+            0%, 49% { background: #ff2a2a; }
+            50%, 100% { background: #6b0000; }
+        }
+        .blink-red { animation: blink-red 0.5s steps(1) infinite; }
+        
+        .leaflet-container {
+            background: #0a1a0a !important;
+            filter: hue-rotate(90deg) invert(0.9) contrast(0.85) brightness(0.9);
+        }
+        .leaflet-control-attribution { display: none !important; }
+    </style>
+</head>
+<body class="bg-hull text-tactical font-mono">
+    <div id="root"></div>
+    
+    <script type="text/babel">
+        const { useState, useEffect, useRef, useCallback } = React;
+        
+        // ===== LIB: Audio Engine =====
+        let audioCtx = null;
+        let masterGain = null;
+        
+        function getCtx() {
+            if (!audioCtx) {
+                audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                masterGain = audioCtx.createGain();
+                masterGain.gain.value = 0.8;
+                masterGain.connect(audioCtx.destination);
+            }
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            return { ctx: audioCtx, masterGain };
+        }
+        
+        function playClick() {
+            const { ctx, masterGain } = getCtx();
+            const t = ctx.currentTime;
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'square';
+            osc.frequency.setValueAtTime(1800, t);
+            osc.frequency.exponentialRampToValueAtTime(200, t + 0.04);
+            gain.gain.setValueAtTime(0.6, t);
+            gain.gain.exponentialRampToValueAtTime(0.001, t + 0.05);
+            osc.connect(gain).connect(masterGain);
+            osc.start(t);
+            osc.stop(t + 0.06);
+        }
+        
+        function playRoger() {
+            const { ctx, masterGain } = getCtx();
+            const t = ctx.currentTime;
+            [880, 1320].forEach((f, i) => {
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = 'sine';
+                osc.frequency.value = f;
+                gain.gain.setValueAtTime(0, t + i * 0.1);
+                gain.gain.linearRampToValueAtTime(0.4, t + i * 0.1 + 0.01);
+                gain.gain.exponentialRampToValueAtTime(0.001, t + i * 0.1 + 0.1);
+                osc.connect(gain).connect(masterGain);
+                osc.start(t + i * 0.1);
+                osc.stop(t + i * 0.1 + 0.12);
+            });
+        }
+        
+        function createNoiseSource({ type = 'white', duration = Infinity } = {}) {
+            const { ctx, masterGain } = getCtx();
+            const bufferSize = 2 * ctx.sampleRate;
+            const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+            const data = buffer.getChannelData(0);
+            let b0 = 0, b1 = 0, b2 = 0;
+            for (let i = 0; i < bufferSize; i++) {
+                const white = Math.random() * 2 - 1;
+                if (type === 'pink') {
+                    b0 = 0.99 * b0 + 0.03 * white;
+                    b1 = 0.95 * b1 + 0.07 * white;
+                    b2 = 0.85 * b2 + 0.15 * white;
+                    data[i] = (b0 + b1 + b2 + white) * 0.15;
+                } else {
+                    data[i] = white * 0.4;
+                }
+            }
+            const src = ctx.createBufferSource();
+            src.buffer = buffer;
+            src.loop = true;
+            const gain = ctx.createGain();
+            gain.gain.value = 0;
+            src.connect(gain).connect(masterGain);
+            src.start();
+            return {
+                source: src,
+                gain,
+                setVolume(v) { gain.gain.setTargetAtTime(v, ctx.currentTime, 0.05); },
+                stop() {
+                    gain.gain.setTargetAtTime(0, ctx.currentTime, 0.1);
+                    setTimeout(() => src.stop(), 200);
+                }
+            };
+        }
+        
+        function playSiren(duration = 3) {
+            const { ctx, masterGain } = getCtx();
+            const t = ctx.currentTime;
+            const osc = ctx.createOscillator();
+            const lfo = ctx.createOscillator();
+            const lfoGain = ctx.createGain();
+            const gain = ctx.createGain();
+            
+            osc.type = 'sawtooth';
+            osc.frequency.value = 600;
+            lfo.type = 'sine';
+            lfo.frequency.value = 4;
+            lfoGain.gain.value = 300;
+            lfo.connect(lfoGain).connect(osc.frequency);
+            
+            gain.gain.setValueAtTime(0, t);
+            gain.gain.linearRampToValueAtTime(0.5, t + 0.1);
+            gain.gain.setValueAtTime(0.5, t + duration - 0.2);
+            gain.gain.linearRampToValueAtTime(0, t + duration);
+            
+            osc.connect(gain).connect(masterGain);
+            osc.start(t);
+            lfo.start(t);
+            osc.stop(t + duration);
+            lfo.stop(t + duration);
+        }
+        
+        function playConcussion(duration = 15) {
+            const { ctx, masterGain } = getCtx();
+            const t = ctx.currentTime;
+            
+            const osc = ctx.createOscillator();
+            osc.type = 'sine';
+            osc.frequency.value = 55;
+            const oscGain = ctx.createGain();
+            oscGain.gain.setValueAtTime(0, t);
+            oscGain.gain.linearRampToValueAtTime(0.6, t + 0.5);
+            oscGain.gain.setValueAtTime(0.6, t + duration - 1);
+            oscGain.gain.linearRampToValueAtTime(0, t + duration);
+            osc.connect(oscGain).connect(masterGain);
+            
+            const noise = createNoiseSource({ type: 'pink' });
+            noise.setVolume(0.3);
+            setTimeout(() => noise.stop(), duration * 1000);
+            
+            osc.start(t);
+            osc.stop(t + duration);
+            
+            return () => {
+                oscGain.gain.cancelScheduledValues(ctx.currentTime);
+                oscGain.gain.setTargetAtTime(0, ctx.currentTime, 0.2);
+                noise.stop();
+            };
+        }
+        
+        function createAnalyser() {
+            const { ctx } = getCtx();
+            const analyser = ctx.createAnalyser();
+            analyser.fftSize = 128;
+            const data = new Uint8Array(analyser.frequencyBinCount);
+            return {
+                node: analyser,
+                read() {
+                    analyser.getByteFrequencyData(data);
+                    let sum = 0;
+                    for (let i = 0; i < data.length; i++) sum += data[i];
+                    return sum / data.length / 255;
+                }
+            };
+        }
+        
+        // ===== LIB: GPS =====
+        function haversine(a, b) {
+            const R = 6371000;
+            const toRad = (x) => (x * Math.PI) / 180;
+            const dLat = toRad(b.lat - a.lat);
+            const dLng = toRad(b.lng - a.lng);
+            const lat1 = toRad(a.lat);
+            const lat2 = toRad(b.lat);
+            const h =
+                Math.sin(dLat / 2) ** 2 +
+                Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) ** 2;
+            return 2 * R * Math.asin(Math.sqrt(h));
+        }
+        
+        class GPSSmoother {
+            constructor(windowSize = 4, maxJump = 15) {
+                this.buffer = [];
+                this.windowSize = windowSize;
+                this.maxJump = maxJump;
+                this.last = null;
+            }
+            push(point) {
+                if (!point || point.accuracy == null) return this.last;
+                if (point.accuracy > this.maxJump && this.last) {
+                    return this.last;
+                }
+                if (this.last && haversine(this.last, point) > this.maxJump) {
+                    return this.last;
+                }
+                this.buffer.push(point);
+                if (this.buffer.length > this.windowSize) this.buffer.shift();
+                const avg = this.buffer.reduce(
+                    (acc, p) => ({ lat: acc.lat + p.lat, lng: acc.lng + p.lng }),
+                    { lat: 0, lng: 0 }
+                );
+                const n = this.buffer.length;
+                this.last = {
+                    lat: avg.lat / n,
+                    lng: avg.lng / n,
+                    accuracy: point.accuracy
+                };
+                return this.last;
+            }
+        }
+        
+        // ===== LIB: Channels =====
+        const CHANNELS = [
+            { name: 'CH-1', freq: 101.5 },
+            { name: 'CH-2', freq: 102.0 },
+            { name: 'CH-3', freq: 103.5 },
+            { name: 'CH-4', freq: 144.8 },
+            { name: 'CH-5', freq: 145.2 }
+        ];
+        
+        // ===== LIB: Supabase (Local Bus) =====
+        const localBus = new EventTarget();
+        
+        const api = {
+            async fireStrike(strike) {
+                localBus.dispatchEvent(new CustomEvent('strike', { detail: strike }));
+            },
+            async setJamming(state) {
+                localBus.dispatchEvent(new CustomEvent('jamming', { detail: state }));
+            },
+            subscribe(event, cb) {
+                const handler = (e) => cb(e.detail);
+                localBus.addEventListener(event, handler);
+                return () => localBus.removeEventListener(event, handler);
+            }
+        };
+        
+        // ===== HOOKS =====
+        function useGPS() {
+            const [pos, setPos] = useState(null);
+            const smoother = useRef(new GPSSmoother(4, 15));
+            
+            useEffect(() => {
+                if (!navigator.geolocation) return;
+                const id = navigator.geolocation.watchPosition(
+                    (p) => {
+                        const smoothed = smoother.current.push({
+                            lat: p.coords.latitude,
+                            lng: p.coords.longitude,
+                            accuracy: p.coords.accuracy
+                        });
+                        setPos(smoothed);
+                    },
+                    (err) => console.warn('GPS error', err),
+                    { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 }
+                );
+                return () => navigator.geolocation.clearWatch(id);
+            }, []);
+            
+            return pos;
+        }
+        
+        function useVolumeKeys({ onPressStart, onPressEnd }) {
+            useEffect(() => {
+                let pressed = false;
+                const down = (e) => {
+                    if (e.key !== 'VolumeDown' && e.key !== 'VolumeUp') return;
+                    if (pressed) return;
+                    pressed = true;
+                    e.preventDefault();
+                    onPressStart?.();
+                };
+                const up = (e) => {
+                    if (e.key !== 'VolumeDown' && e.key !== 'VolumeUp') return;
+                    if (!pressed) return;
+                    pressed = false;
+                    e.preventDefault();
+                    onPressEnd?.();
+                };
+                window.addEventListener('keydown', down);
+                window.addEventListener('keyup', up);
+                return () => {
+                    window.removeEventListener('keydown', down);
+                    window.removeEventListener('keyup', up);
+                };
+            }, [onPressStart, onPressEnd]);
+        }
+        
+        // ===== COMPONENTS =====
+        function StatusBar({ gps, callsign, setCallsign, role, setRole, roles }) {
+            const [editing, setEditing] = useState(false);
+            const [draft, setDraft] = useState(callsign);
+            
+            return (
+                <header className="bg-hull-light border-b-2 border-khaki px-3 py-2 flex items-center gap-3 text-xs">
+                    <div className="flex items-center gap-1.5 bg-black/40 px-2 py-1 rounded border border-khaki">
+                        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" />
+                        </svg>
+                        <span className="text-tactical font-bold">
+                            {gps ? `${gps.accuracy.toFixed(0)}м` : 'NO FIX'}
+                        </span>
+                    </div>
+                    
+                    <div className="flex-1 flex items-center gap-1 bg-black/40 px-2 py-1 rounded border border-khaki">
+                        {editing ? (
+                            <input
+                                autoFocus
+                                value={draft}
+                                onChange={(e) => setDraft(e.target.value.toUpperCase())}
+                                onBlur={() => { setCallsign(draft); setEditing(false); }}
+                                onKeyDown={(e) => e.key === 'Enter' && e.target.blur()}
+                                className="bg-transparent outline-none text-amber w-full"
+                            />
+                        ) : (
+                            <>
+                                <span className="text-amber font-bold tracking-wider">{callsign}</span>
+                                <button onClick={() => setEditing(true)} className="text-amber/60">
+                                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                                    </svg>
+                                </button>
+                            </>
+                        )}
+                    </div>
+                    
+                    <div className="flex bg-black/40 rounded border border-khaki overflow-hidden">
+                        {roles.map((r) => {
+                            const active = role === r.id;
+                            return (
+                                <button
+                                    key={r.id}
+                                    onClick={() => setRole(r.id)}
+                                    className={`px-2 py-1 text-[10px] tracking-wider flex items-center gap-1
+                                        ${active ? 'bg-amber text-black font-bold' : 'text-tactical/70'}`}
+                                    title={r.label}
+                                >
+                                    <span className="hidden sm:inline">{r.label}</span>
+                                </button>
+                            );
+                        })}
+                    </div>
+                </header>
+            );
+        }
+        
+        function RadioTab({ gps, jamming, concussed, setConcussed }) {
+            const [chIdx, setChIdx] = useState(0);
+            const [ptt, setPtt] = useState(false);
+            const [level, setLevel] = useState(0);
+            const [log, setLog] = useState([
+                { time: '14:02', callsign: 'БАЙКАЛ-1', text: 'Приём, я ГРАНИТ-2' },
+                { time: '14:03', callsign: 'ГРАНИТ-2', text: 'Вас услышал' }
+            ]);
+            
+            const channel = CHANNELS[chIdx];
+            const blocked = jamming.active || concussed;
+            
+            const mediaStream = useRef(null);
+            const recorder = useRef(null);
+            const analyser = useRef(null);
+            const rafId = useRef(null);
+            
+            const startCapture = useCallback(async () => {
+                if (blocked) return;
+                try {
+                    const stream = await navigator.mediaDevices.getUserMedia({
+                        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+                    });
+                    mediaStream.current = stream;
+                    const { ctx } = getCtx();
+                    const src = ctx.createMediaStreamSource(stream);
+                    const a = createAnalyser();
+                    src.connect(a.node);
+                    analyser.current = a;
+                    
+                    const tick = () => {
+                        setLevel(a.read());
+                        rafId.current = requestAnimationFrame(tick);
+                    };
+                    tick();
+                } catch (e) {
+                    console.warn('mic denied', e);
+                }
+            }, [blocked]);
+            
+            const stopCapture = useCallback(() => {
+                if (rafId.current) cancelAnimationFrame(rafId.current);
+                if (mediaStream.current) {
+                    mediaStream.current.getTracks().forEach((t) => t.stop());
+                    mediaStream.current = null;
+                }
+                analyser.current = null;
+                setLevel(0);
+            }, []);
+            
+            const pressStart = useCallback(() => {
+                if (blocked) return;
+                playClick();
+                setPtt(true);
+                startCapture();
+            }, [blocked, startCapture]);
+            
+            const pressEnd = useCallback(() => {
+                if (!ptt) return;
+                playRoger();
+                setPtt(false);
+                stopCapture();
+                setLog((l) => [
+                    { time: new Date().toTimeString().slice(0, 5), callsign: 'ВЫ', text: '— передача —' },
+                    ...l
+                ].slice(0, 20));
+            }, [ptt, stopCapture]);
+            
+            useVolumeKeys({
+                onPressStart: pressStart,
+                onPressEnd: pressEnd
+            });
+            
+            useEffect(() => () => stopCapture(), [stopCapture]);
+            
+            const bars = 16;
+            
+            return (
+                <div className={`h-full flex flex-col p-3 gap-3 transition-colors duration-150
+                    ${ptt ? 'bg-blood/10' : ''}`}>
+                    <div className="crt-display rounded-lg border-2 border-khaki p-3 flex flex-col items-center shadow-glow text-tactical">
+                        <div className="text-[10px] tracking-widest opacity-70">КАНАЛ {channel.name}</div>
+                        <div className="text-5xl font-bold text-tactical drop-shadow-[0_0_8px_#00ff41]">
+                            {channel.freq.toFixed(1)}
+                            <span className="text-lg ml-1 opacity-70">МГц</span>
+                        </div>
+                        <div className="flex items-center gap-2 mt-2">
+                            <button
+                                onClick={() => setChIdx((i) => (i - 1 + CHANNELS.length) % CHANNELS.length)}
+                                className="w-10 h-10 rounded bg-khaki text-tactical flex items-center justify-center active:bg-amber active:text-black"
+                            >
+                                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 12H4" />
+                                </svg>
+                            </button>
+                            <div className="flex gap-1">
+                                {CHANNELS.map((c, i) => (
+                                    <div
+                                        key={c.freq}
+                                        className={`w-2 h-2 rounded-full ${i === chIdx ? 'bg-amber' : 'bg-khaki'}`}
+                                    />
+                                ))}
+                            </div>
+                            <button
+                                onClick={() => setChIdx((i) => (i + 1) % CHANNELS.length)}
+                                className="w-10 h-10 rounded bg-khaki text-tactical flex items-center justify-center active:bg-amber active:text-black"
+                            >
+                                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+                                </svg>
+                            </button>
+                        </div>
+                    </div>
+                    
+                    <div className={`text-center text-sm font-bold tracking-widest py-1 rounded
+                        ${ptt ? 'blink-red text-white' : blocked ? 'bg-blood/30 text-blood' : 'bg-black/40 text-tactical/70'}`}>
+                        {ptt ? '● В ЭФИРЕ' : blocked ? '⚠ КАНАЛ ПОДАВЛЕН' : '○ СЛУШАЮ'}
+                    </div>
+                    
+                    <div className="flex items-end gap-1 h-16 bg-black/40 rounded border border-khaki p-2">
+                        {Array.from({ length: bars }).map((_, i) => {
+                            const h = ptt ? Math.max(4, (level * (1 + Math.sin(i))) * 100) : 4;
+                            return (
+                                <div
+                                    key={i}
+                                    className="flex-1 rounded-sm transition-all duration-75"
+                                    style={{
+                                        height: `${Math.min(100, h)}%`,
+                                        background: ptt ? '#ff2a2a' : '#00ff41',
+                                        boxShadow: ptt ? '0 0 6px #ff2a2a' : '0 0 4px #00ff41'
+                                    }}
+                                />
+                            );
+                        })}
+                    </div>
+                    
+                    <button
+                        onPointerDown={(e) => { e.preventDefault(); pressStart(); }}
+                        onPointerUp={pressEnd}
+                        onPointerLeave={pressEnd}
+                        onPointerCancel={pressEnd}
+                        disabled={blocked}
+                        className={`flex-1 min-h-[120px] rounded-2xl border-4 flex flex-col items-center justify-center gap-2 font-bold tracking-widest transition
+                            ${blocked
+                                ? 'bg-black/40 border-blood/50 text-blood/50'
+                                : ptt
+                                    ? 'bg-blood border-blood text-white shadow-[0_0_30px_#ff2a2a]'
+                                    : 'bg-khaki border-amber text-amber active:bg-amber active:text-black'
+                            }`}
+                    >
+                        <svg className="w-12 h-12" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />
+                        </svg>
+                        <span className="text-xl">{blocked ? 'ЗАБЛОКИРОВАНО' : 'НАЖМИ И ГОВОРИ'}</span>
+                        <span className="text-[10px] opacity-70">или кнопка громкости</span>
+                    </button>
+                    
+                    <div className="bg-black/40 border border-khaki rounded p-2 max-h-32 overflow-y-auto text-[11px]">
+                        <div className="text-amber/70 text-[10px] mb-1 tracking-widest">ЖУРНАЛ ЭФИРА</div>
+                        {log.map((m, i) => (
+                            <div key={i} className="flex gap-2 py-0.5 border-b border-khaki/30 last:border-0">
+                                <span className="text-tactical/50">{m.time}</span>
+                                <span className="text-amber">{m.callsign}</span>
+                                <span className="text-tactical/80 flex-1">{m.text}</span>
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            );
+        }
+        
+        function ScannerTab({ role, jamming, setJamming }) {
+            const [mode, setMode] = useState('listen');
+            const [jamMode, setJamMode] = useState('current');
+            const [scanning, setScanning] = useState(false);
+            const [scanIdx, setScanIdx] = useState(0);
+            const noiseRef = useRef(null);
+            
+            useEffect(() => {
+                if (!scanning) return;
+                const interval = setInterval(() => {
+                    setScanIdx((i) => (i + 1) % CHANNELS.length);
+                }, 1500);
+                if (!noiseRef.current) {
+                    noiseRef.current = createNoiseSource({ type: 'white' });
+                    noiseRef.current.setVolume(0.15);
+                }
+                return () => {
+                    clearInterval(interval);
+                    if (noiseRef.current) { noiseRef.current.stop(); noiseRef.current = null; }
+                };
+            }, [scanning]);
+            
+            const activateJam = () => {
+                if (role !== 'reb') return;
+                const state = { active: true, mode: jamMode };
+                setJamming(state);
+                api.setJamming(state);
+                if (!noiseRef.current) {
+                    noiseRef.current = createNoiseSource({ type: 'pink' });
+                }
+                noiseRef.current.setVolume(0.5);
+            };
+            
+            const deactivateJam = () => {
+                const state = { active: false, mode: null };
+                setJamming(state);
+                api.setJamming(state);
+                if (noiseRef.current) { noiseRef.current.stop(); noiseRef.current = null; }
+            };
+            
+            return (
+                <div className="h-full flex flex-col p-3 gap-3">
+                    <div className="flex bg-black/40 rounded border border-khaki overflow-hidden">
+                        <button
+                            onClick={() => { setMode('listen'); deactivateJam(); }}
+                            className={`flex-1 py-3 flex items-center justify-center gap-2 text-sm tracking-widest
+                                ${mode === 'listen' ? 'bg-tactical text-black font-bold' : 'text-tactical/60'}`}
+                        >
+                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.636 18.364a9 9 0 010-12.728m12.728 0a9 9 0 010 12.728m-9.9-2.829a5 5 0 010-7.07m7.072 0a5 5 0 010 7.07M13 12a1 1 0 11-2 0 1 1 0 012 0z" />
+                            </svg>
+                            ПЕРЕХВАТ
+                        </button>
+                        <button
+                            onClick={() => setMode('jam')}
+                            disabled={role !== 'reb'}
+                            className={`flex-1 py-3 flex items-center justify-center gap-2 text-sm tracking-widest
+                                ${mode === 'jam' ? 'bg-blood text-white font-bold' : 'text-tactical/60'}
+                                ${role !== 'reb' ? 'opacity-30' : ''}`}
+                        >
+                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
+                            </svg>
+                            РЭБ
+                        </button>
+                    </div>
+                    
+                    {mode === 'listen' && (
+                        <div className="flex-1 flex flex-col gap-3">
+                            <div className="crt-display rounded-lg border-2 border-khaki p-4 text-center">
+                                <div className="text-[10px] tracking-widest opacity-70">СКАНЕР</div>
+                                <div className="text-4xl font-bold text-tactical drop-shadow-[0_0_8px_#00ff41]">
+                                    {scanning ? CHANNELS[scanIdx].freq.toFixed(1) : '— — . —'}
+                                    <span className="text-lg ml-1 opacity-70">МГц</span>
+                                </div>
+                                <div className="text-[10px] mt-2 opacity-60">
+                                    {scanning ? 'ПЕРЕБОР КАНАЛОВ...' : 'РЕЖИМ ОЖИДАНИЯ'}
+                                </div>
+                            </div>
+                            
+                            <button
+                                onClick={() => setScanning((s) => !s)}
+                                className={`py-4 rounded-xl border-2 font-bold tracking-widest text-lg
+                                    ${scanning
+                                        ? 'bg-blood border-blood text-white'
+                                        : 'bg-khaki border-amber text-amber'}`}
+                            >
+                                {scanning ? 'ОСТАНОВИТЬ СКАН' : 'ЗАПУСТИТЬ СКАНЕР'}
+                            </button>
+                            
+                            <div className="text-[11px] text-tactical/60 bg-black/40 border border-khaki rounded p-3">
+                                <svg className="w-3.5 h-3.5 inline text-amber mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                                </svg>
+                                В режиме перехвата PTT заблокирован. Рация работает только на приём.
+                            </div>
+                        </div>
+                    )}
+                    
+                    {mode === 'jam' && (
+                        <div className="flex-1 flex flex-col gap-3">
+                            <div className="bg-black/40 border border-khaki rounded p-3">
+                                <div className="text-[10px] tracking-widest text-amber mb-2">РЕЖИМ ГЛУШЕНИЯ</div>
+                                <div className="flex flex-col gap-2">
+                                    <label className="flex items-center gap-2 text-sm">
+                                        <input
+                                            type="radio"
+                                            checked={jamMode === 'current'}
+                                            onChange={() => setJamMode('current')}
+                                            className="accent-amber"
+                                        />
+                                        Текущую частоту ({CHANNELS[0].freq} МГц)
+                                    </label>
+                                    <label className="flex items-center gap-2 text-sm">
+                                        <input
+                                            type="radio"
+                                            checked={jamMode === 'all'}
+                                            onChange={() => setJamMode('all')}
+                                            className="accent-amber"
+                                        />
+                                        Все частоты в радиусе 50 м
+                                    </label>
+                                </div>
+                            </div>
+                            
+                            <button
+                                onClick={jamming.active ? deactivateJam : activateJam}
+                                className={`py-5 rounded-xl border-4 font-bold tracking-widest text-xl
+                                    ${jamming.active
+                                        ? 'blink-red text-white border-blood'
+                                        : 'bg-blood border-blood text-white'}`}
+                            >
+                                {jamming.active ? '⚠ РЭБ АКТИВЕН — НАЖМИ ДЛЯ ВЫКЛ' : 'АКТИВИРОВАТЬ РЭБ'}
+                            </button>
+                            
+                            {jamming.active && (
+                                <div className="bg-blood/20 border-2 border-blood rounded p-3 text-center text-blood font-bold tracking-widest pulse-red">
+                                    ⚠ КАНАЛ ПОДАВЛЕН ⚠
+                                </div>
+                            )}
+                        </div>
+                    )}
+                </div>
+            );
+        }
+        
+        function ArtilleryTab({ role, gps, setConcussed }) {
+            const mapRef = useRef(null);
+            const mapElRef = useRef(null);
+            const [strikeType, setStrikeType] = useState('mortar');
+            const [target, setTarget] = useState(null);
+            const [countdown, setCountdown] = useState(null);
+            const [cooldown, setCooldown] = useState(0);
+            const [testMode, setTestMode] = useState(false);
+            const circleRef = useRef(null);
+            const markerRef = useRef(null);
+            const stopConcussion = useRef(null);
+            
+            const STRIKES = {
+                mortar:  { label: 'Миномёт',  radius: 12, eta: 10, icon: '🎯' },
+                howitzer:{ label: 'Гаубица',  radius: 20, eta: 15, icon: '💥' },
+                volley:  { label: 'Залп',     radius: 35, eta: 25, icon: '☄️' }
+            };
+            
+            useEffect(() => {
+                if (!mapElRef.current || mapRef.current) return;
+                const map = L.map(mapElRef.current, {
+                    center: [55.75, 37.62],
+                    zoom: 18,
+                    zoomControl: false
+                });
+                L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+                mapRef.current = map;
+                
+                map.on('click', (e) => {
+                    if (role !== 'spotter' && !testMode) return;
+                    setTarget({ lat: e.latlng.lat, lng: e.latlng.lng });
+                });
+                
+                return () => map.remove();
+            }, [role, testMode]);
+            
+            useEffect(() => {
+                if (!mapRef.current || !gps) return;
+                if (!markerRef.current) {
+                    const icon = L.divIcon({
+                        className: '',
+                        html: `<div style="width:16px;height:16px;background:#00ff41;border:2px solid #000;border-radius:50%;box-shadow:0 0 10px #00ff41"></div>`,
+                        iconSize: [16, 16],
+                        iconAnchor: [8, 8]
+                    });
+                    markerRef.current = L.marker([gps.lat, gps.lng], { icon }).addTo(mapRef.current);
+                } else {
+                    markerRef.current.setLatLng([gps.lat, gps.lng]);
+                }
+            }, [gps]);
+            
+            useEffect(() => {
+                if (!countdown) return;
+                const tick = setInterval(() => {
+                    setCountdown((c) => {
+                        if (!c) return c;
+                        const remaining = Math.max(0, c.eta - (Date.now() - c.startedAt) / 1000);
+                        if (remaining <= 0) {
+                            impact(c);
+                            clearInterval(tick);
+                            return null;
+                        }
+                        return { ...c, remaining };
+                    });
+                }, 100);
+                return () => clearInterval(tick);
+            }, [countdown?.startedAt]);
+            
+            useEffect(() => {
+                const unsub = api.subscribe('strike', (s) => {
+                    showWarningOnly(s);
+                });
+                return unsub;
+            }, []);
+            
+            const impact = (c) => {
+                if (circleRef.current) mapRef.current.removeLayer(circleRef.current);
+                circleRef.current = L.circle([c.target.lat, c.target.lng], {
+                    radius: c.radius,
+                    color: '#ff2a2a',
+                    fillColor: '#ff2a2a',
+                    fillOpacity: 0.3,
+                    weight: 2
+                }).addTo(mapRef.current);
+                
+                if (!gps) return;
+                const dist = haversine(gps, c.target);
+                const innerR = c.radius * 0.5;
+                
+                if (dist <= innerR) {
+                    triggerEpicenter(dist, innerR);
+                } else if (dist <= c.radius) {
+                    triggerConcussion();
+                } else {
+                    alert(`Внимание! Артудар в ${dist.toFixed(0)} м от вас.`);
+                }
+            };
+            
+            const triggerEpicenter = (dist, innerR) => {
+                playSiren(5);
+                if (navigator.vibrate) navigator.vibrate([300, 100, 300, 100, 500]);
+                const overlay = document.createElement('div');
+                overlay.className = 'fixed inset-0 z-[9999] blink-red flex flex-col items-center justify-center text-white p-6';
+                overlay.innerHTML = `
+                    <div class="text-4xl font-bold tracking-widest mb-4">⚠ ВЫ В ЭПИЦЕНТРЕ ⚠</div>
+                    <div class="text-xl mb-2">ВЫБИТЫ, ЕСЛИ НЕ ВЫЙДЕТЕ!</div>
+                    <div class="text-2xl font-bold">До выхода: ${(innerR - dist).toFixed(0)} м</div>
+                    <button onclick="this.parentElement.remove()" class="mt-8 px-6 py-3 bg-black border-2 border-white text-white font-bold">ПОНЯЛ</button>
+                `;
+                document.body.appendChild(overlay);
+            };
+            
+            const triggerConcussion = () => {
+                stopConcussion.current?.();
+                stopConcussion.current = playConcussion(15);
+                setConcussed(true);
+                setTimeout(() => setConcussed(false), 15000);
+            };
+            
+            const showWarningOnly = (s) => {
+                if (!gps) return;
+                const dist = haversine(gps, { lat: s.lat, lng: s.lng });
+                alert(`⚠ Зафиксирован артудар в ${dist.toFixed(0)} м от вас!`);
+            };
+            
+            const fireStrike = () => {
+                if (!target || cooldown > 0) return;
+                const s = STRIKES[strikeType];
+                const startedAt = Date.now();
+                const strike = {
+                    kind: strikeType,
+                    lat: target.lat,
+                    lng: target.lng,
+                    radius: s.radius,
+                    eta: s.eta,
+                    startedAt
+                };
+                api.fireStrike(strike);
+                setCountdown({ ...strike, remaining: s.eta });
+                setCooldown(60);
+                const cd = setInterval(() => {
+                    setCooldown((c) => {
+                        if (c <= 1) { clearInterval(cd); return 0; }
+                        return c - 1;
+                    });
+                }, 1000);
+            };
+            
+            const useMyCoords = () => {
+                if (!gps) return;
+                setTarget({ lat: gps.lat, lng: gps.lng });
+            };
+            
+            return (
+                <div className="h-full flex flex-col p-2 gap-2">
+                    <div className="flex-1 rounded-lg border-2 border-khaki overflow-hidden relative bg-black">
+                        <div ref={mapElRef} className="absolute inset-0" />
+                        {!gps && !testMode && (
+                            <div className="absolute top-2 left-2 right-2 bg-blood/80 text-white text-xs p-2 rounded text-center">
+                                GPS не получен. Включите геолокацию.
+                            </div>
+                        )}
+                        <button
+                            onClick={() => setTestMode((t) => !t)}
+                            className="absolute top-2 right-2 bg-amber text-black text-[10px] px-2 py-1 rounded font-bold"
+                        >
+                            {testMode ? 'GPS: ТЕСТ' : 'ТЕСТ GPS'}
+                        </button>
+                        {target && (
+                            <div className="absolute bottom-2 left-2 right-2 bg-black/80 text-amber text-xs p-2 rounded border border-amber">
+                                <svg className="w-3 h-3 inline mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
+                                </svg>
+                                Цель: {target.lat.toFixed(5)}, {target.lng.toFixed(5)}
+                                {gps && ` • ${haversine(gps, target).toFixed(0)} м от вас`}
+                            </div>
+                        )}
+                    </div>
+                    
+                    <div className="grid grid-cols-3 gap-1">
+                        {Object.entries(STRIKES).map(([k, v]) => (
+                            <button
+                                key={k}
+                                onClick={() => setStrikeType(k)}
+                                className={`py-2 rounded border-2 text-[11px] font-bold tracking-wider
+                                    ${strikeType === k
+                                        ? 'bg-amber text-black border-amber'
+                                        : 'bg-black/40 text-tactical border-khaki'}`}
+                            >
+                                <div>{v.icon} {v.label}</div>
+                                <div className="text-[9px] opacity-70">R={v.radius}м / {v.eta}с</div>
+                            </button>
+                        ))}
+                    </div>
+                    
+                    <div className="grid grid-cols-2 gap-2">
+                        <button
+                            onClick={useMyCoords}
+                            disabled={!gps || cooldown > 0}
+                            className="py-3 rounded-lg border-2 border-khaki bg-black/40 text-tactical text-xs font-bold tracking-widest disabled:opacity-30"
+                        >
+                            <svg className="w-3.5 h-3.5 inline mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
+                            </svg>
+                            ПО МНЕ
+                        </button>
+                        <button
+                            onClick={fireStrike}
+                            disabled={!target || cooldown > 0}
+                            className={`py-3 rounded-lg border-2 text-xs font-bold tracking-widest disabled:opacity-30
+                                ${countdown ? 'blink-red text-white border-blood' : 'bg-blood border-blood text-white'}`}
+                        >
+                            {countdown
+                                ? `⚠ ${countdown.remaining.toFixed(1)}с`
+                                : cooldown > 0
+                                    ? `ПЕРЕЗАРЯДКА ${cooldown}с`
+                                    : '🔥 ВЫЗВАТЬ ОГОНЬ'}
+                        </button>
+                    </div>
+                </div>
+            );
+        }
+        
+        // ===== MAIN APP =====
+        function App() {
+            const [tab, setTab] = useState('radio');
+            const [role, setRole] = useState('fighter');
+            const [callsign, setCallsign] = useState('ГРАНИТ-2');
+            const gps = useGPS();
+            
+            const [jamming, setJamming] = useState({ active: false, mode: null });
+            const [concussed, setConcussed] = useState(false);
+            
+            const ROLES = [
+                { id: 'fighter', label: 'Боец' },
+                { id: 'reb', label: 'РЭБ' },
+                { id: 'spotter', label: 'Наводчик' }
+            ];
+            
+            return (
+                <div className="h-full w-full flex flex-col bg-hull tactical-grid text-tactical font-mono">
+                    <StatusBar
+                        gps={gps}
+                        callsign={callsign}
+                        setCallsign={setCallsign}
+                        role={role}
+                        setRole={setRole}
+                        roles={ROLES}
+                    />
+                    
+                    <main className="flex-1 overflow-hidden relative">
+                        {tab === 'radio' && (
+                            <RadioTab
+                                gps={gps}
+                                jamming={jamming}
+                                concussed={concussed}
+                                setConcussed={setConcussed}
+                            />
+                        )}
+                        {tab === 'scanner' && (
+                            <ScannerTab role={role} jamming={jamming} setJamming={setJamming} />
+                        )}
+                        {tab === 'arty' && (
+                            <ArtilleryTab
+                                role={role}
+                                gps={gps}
+                                setConcussed={setConcussed}
+                            />
+                        )}
+                    </main>
+                    
+                    <nav className="flex border-t-2 border-khaki bg-hull-light">
+                        {[
+                            { id: 'radio', label: 'РАЦИЯ', icon: '📻' },
+                            { id: 'scanner', label: 'РЭБ', icon: '📡' },
+                            { id: 'arty', label: 'АРТА', icon: '🎯' }
+                        ].map((t) => {
+                            const active = tab === t.id;
+                            return (
+                                <button
+                                    key={t.id}
+                                    onClick={() => setTab(t.id)}
+                                    className={`flex-1 py-3 flex flex-col items-center gap-1 text-xs tracking-widest transition
+                                        ${active ? 'text-amber bg-black/40 shadow-[inset_0_2px_0_#ff8a1e]' : 'text-tactical/60'}`}
+                                >
+                                    <span className="text-2xl">{t.icon}</span>
+                                    {t.label}
+                                </button>
+                            );
+                        })}
+                    </nav>
+                </div>
+            );
+        }
+        
+        // ===== RENDER =====
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
