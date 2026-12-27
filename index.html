@@ -485,26 +485,27 @@
 
         // ===== COMPONENTS =====
         
+        // ИСПРАВЛЕНИЕ 1: Вёрстка входа и кнопка "Войти" без блокировки MQTT
         function LoginScreen({ callsign, setCallsign, onJoin, onCreate }) {
             const [codeInput, setCodeInput] = useState('');
             return (
-                <div className="h-full w-full flex flex-col bg-hull tactical-grid-bg p-6 items-center justify-center">
-                    <div className="max-w-md w-full flex flex-col gap-6">
+                <div className="h-full w-full flex flex-col bg-hull tactical-grid-bg items-center justify-center p-4">
+                    <div className="w-full max-w-md mx-auto px-4 overflow-x-hidden box-border flex flex-col gap-6">
                         <div className="text-center mb-4">
                             <h1 className="text-4xl font-bold text-amber tracking-widest mb-2">📻 ПОЛЕВОЙ-1</h1>
                             <p className="text-tactical/60 text-sm">Тактическая система связи</p>
                         </div>
-                        <div className="bg-black/40 border border-khaki rounded p-4">
+                        <div className="bg-black/40 border border-khaki rounded p-4 w-full min-w-0 box-border">
                             <label className="text-xs text-amber/70 tracking-widest mb-2 block">ПОЗЫВНОЙ</label>
-                            <input type="text" value={callsign} onChange={(e) => setCallsign(e.target.value.toUpperCase())} placeholder="ГРАНИТ-1" className="w-full max-w-full box-border bg-transparent border-b-2 border-khaki text-amber text-xl font-bold outline-none focus:border-amber py-1" />
+                            <input type="text" value={callsign} onChange={(e) => setCallsign(e.target.value.toUpperCase())} placeholder="ГРАНИТ-1" className="w-full min-w-0 box-border bg-transparent border-b-2 border-khaki text-amber text-xl font-bold outline-none focus:border-amber py-1" />
                         </div>
-                        <div className="flex flex-col gap-3 w-full px-3">
-                            <button onClick={() => onCreate(callsign)} className="w-full max-w-full box-border py-4 bg-amber text-black font-bold rounded text-lg hover:bg-amber-glow transition flex items-center justify-center gap-2">
+                        <div className="flex flex-col gap-3 w-full min-w-0 box-border">
+                            <button onClick={() => onCreate(callsign)} className="w-full min-w-0 box-border py-4 bg-amber text-black font-bold rounded text-lg hover:bg-amber-glow transition flex items-center justify-center gap-2 relative z-[999] pointer-events-auto">
                                 ➕ СОЗДАТЬ ЛОББИ (ХОСТ)
                             </button>
-                            <div className="flex gap-2 w-full">
-                                <input type="text" maxLength={4} value={codeInput} onChange={(e) => setCodeInput(e.target.value.replace(/[^0-9]/g, ''))} placeholder="0000" className="flex-1 w-full max-w-full box-border bg-black/40 border border-khaki rounded text-center text-2xl font-bold text-amber outline-none focus:border-amber" />
-                                <button onClick={() => onJoin(callsign, codeInput)} disabled={codeInput.length !== 4} className="w-full max-w-full box-border px-6 bg-khaki text-black font-bold rounded hover:bg-tactical transition disabled:opacity-50">
+                            <div className="flex gap-2 w-full min-w-0 box-border">
+                                <input type="text" maxLength={4} value={codeInput} onChange={(e) => setCodeInput(e.target.value.replace(/[^0-9]/g, ''))} placeholder="0000" className="flex-1 w-full min-w-0 box-border bg-black/40 border border-khaki rounded text-center text-2xl font-bold text-amber outline-none focus:border-amber" />
+                                <button onClick={() => onJoin(callsign, codeInput)} disabled={codeInput.length !== 4} className="w-full min-w-0 box-border px-6 bg-khaki text-black font-bold rounded hover:bg-tactical transition disabled:opacity-50 relative z-[999] pointer-events-auto">
                                     🔑 ВОЙТИ
                                 </button>
                             </div>
@@ -544,31 +545,34 @@
             );
         }
 
+        // ИСПРАВЛЕНИЕ 4: Расстановка точек (лимит 3, имена А/Б/В, рабочие кнопки)
         function PointPlacementScreen({ points, setPoints, onSave, onBack }) {
             const mapRef = useRef(null);
             const mapElRef = useRef(null);
             const markersRef = useRef([]);
+            const capturePointsRef = useRef(points);
+
+            useEffect(() => { capturePointsRef.current = points; }, [points]);
 
             useEffect(() => {
                 if (!mapElRef.current || mapRef.current) return;
-                // ИСПРАВЛЕНИЕ: Чита вместо Москвы
                 const map = L.map(mapElRef.current, { center: [52.0339, 113.5008], zoom: 17, zoomControl: false });
                 L.tileLayer('https://tile2.maps.2gis.com/tiles?x={x}&y={y}&z={z}&v=1', { maxZoom: 18 }).addTo(map);
                 mapRef.current = map;
 
                 map.on('click', (e) => {
-                    // ИСПРАВЛЕНИЕ: Лимит 3 точки
-                    if (points.length >= 3) {
+                    if (capturePointsRef.current.length >= 3) {
                         playErrorSound();
                         return;
                     }
-                    // ИСПРАВЛЕНИЕ: Имена А, Б, В
-                    const ids = ['А', 'Б', 'В'];
-                    const newPoint = { id: ids[points.length], lat: e.latlng.lat, lng: e.latlng.lng };
+                    const names = ['А', 'Б', 'В'];
+                    const pointName = names[capturePointsRef.current.length];
+                    const newPoint = { id: pointName, lat: e.latlng.lat, lng: e.latlng.lng };
+                    
                     setPoints(prev => [...prev, newPoint]);
                     
                     const marker = L.circleMarker([e.latlng.lat, e.latlng.lng], { radius: 15, color: '#ff8a1e', fillColor: '#ff8a1e', fillOpacity: 0.3 }).addTo(map);
-                    marker.bindTooltip(newPoint.id, { permanent: true, direction: 'center', className: 'text-amber font-bold' });
+                    marker.bindTooltip(pointName, { permanent: true, direction: 'center', className: 'text-amber font-bold' });
                     markersRef.current.push(marker);
                 });
 
@@ -581,26 +585,22 @@
 
             return (
                 <div className="h-full w-full flex flex-col bg-hull p-4">
-                    {/* ИСПРАВЛЕНИЕ: Кнопки вынесены ЗА пределы карты с высоким z-index */}
                     <div className="flex items-center justify-between mb-2" style={{ position: 'relative', zIndex: 9999, pointerEvents: 'auto' }}>
                         <h2 className="text-xl font-bold text-amber">РАСТАНОВКА ТОЧЕК ({points.length}/3)</h2>
                         <div className="flex gap-2">
                             {points.length > 0 && (
                                 <button onClick={() => { setPoints([]); markersRef.current.forEach(m => mapRef.current.removeLayer(m)); markersRef.current = []; }} className="px-3 py-2 bg-blood text-white font-bold rounded hover:bg-red-700 transition">
-                                    ОЧИСТИТЬ
+                                    🗑️ СБРОСИТЬ
                                 </button>
                             )}
                             <button onClick={onBack} className="px-4 py-2 bg-khaki text-black font-bold rounded hover:bg-amber transition">
-                                ОТМЕНА
+                                ✅ ГОТОВО / НАЗАД
                             </button>
                         </div>
                     </div>
                     <div className="flex-1 rounded-lg border-2 border-khaki overflow-hidden relative bg-black mb-2">
                         <div ref={mapElRef} style={{ height: '100%', width: '100%' }} />
                     </div>
-                    <button onClick={onSave} className="w-full py-4 bg-tactical text-black font-bold rounded text-lg hover:bg-amber transition" style={{ position: 'relative', zIndex: 9999, pointerEvents: 'auto' }}>
-                        СОХРАНИТЬ И ВЕРНУТЬСЯ
-                    </button>
                 </div>
             );
         }
@@ -717,7 +717,6 @@
                             <div className="flex items-center gap-1.5 bg-black/40 px-2 py-1 rounded border border-khaki shrink-0">
                                 <span className="text-tactical font-bold">{currentGps ? `${currentGps.accuracy.toFixed(0)}м` : 'NO FIX'}</span>
                             </div>
-                            {/* ИСПРАВЛЕНИЕ: Кнопка Тест GPS */}
                             {!currentGps && (
                                 <button onClick={() => setMockGps({ lat: 52.0339, lng: 113.5008, accuracy: 5 })} className="p-1.5 bg-blood/20 rounded border border-blood text-blood hover:bg-blood hover:text-white transition text-[10px] font-bold" title="Симулировать GPS">
                                     🧪 ТЕСТ GPS
@@ -897,6 +896,7 @@
 
         window.scanStateGlobal = 'idle';
 
+        // ИСПРАВЛЕНИЕ 2 и 3: MapTab с useRef для замыкания и кнопкой "Я" в верхней панели
         function MapTab({ role, gps, mockGps, encKey, callsign, team, gameMode, capturePoints }) {
             const mapRef = useRef(null);
             const mapElRef = useRef(null);
@@ -907,6 +907,12 @@
             const tileLayers = useRef({});
             const markerLayers = useRef({});
             const captureMarkersRef = useRef({});
+            
+            // ИСПРАВЛЕНИЕ 2: Ref для актуального состояния внутри замыкания map.on('click')
+            const stateRef = useRef({ markers, markerCooldown, role, callsign });
+            useEffect(() => {
+                stateRef.current = { markers, markerCooldown, role, callsign };
+            }, [markers, markerCooldown, role, callsign]);
 
             const MAX_MARKERS = (role === 'fighter' || role === 'sniper') ? 1 : 3;
             const MARKER_LIFETIME = (role === 'fighter' || role === 'sniper') ? 60 : 120;
@@ -917,13 +923,48 @@
                     if (typeof window.L === 'undefined') { setLeafletError(true); return; }
                     if (!mapElRef.current || mapRef.current) return;
                     if (mapRef.current) { mapRef.current.remove(); mapRef.current = null; }
-                    // ИСПРАВЛЕНИЕ: Чита по умолчанию
                     const map = L.map(mapElRef.current, { center: [52.0339, 113.5008], zoom: 17, zoomControl: false });
                     tileLayers.current.scheme = L.tileLayer('https://tile2.maps.2gis.com/tiles?x={x}&y={y}&z={z}&v=1', { maxZoom: 18 });
                     tileLayers.current.satellite = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', { subdomains: 'abcd', maxZoom: 19 });
                     tileLayers.current[mapLayer].addTo(map);
                     mapRef.current = map;
-                    map.on('click', (e) => handleMapClick(e.latlng));
+                    
+                    map.on('click', (e) => {
+                        const state = stateRef.current;
+                        const maxM = (state.role === 'scout' || state.role === 'radio') ? 3 : 1;
+                        const myCount = state.markers.filter(m => m.owner === state.callsign && m.expiresAt > Date.now()).length;
+                        
+                        if (state.markerCooldown > 0 || myCount >= maxM) {
+                            playErrorSound();
+                            return;
+                        }
+                        
+                        const newMarker = { 
+                            id: crypto.randomUUID(), 
+                            lat: e.latlng.lat, 
+                            lng: e.latlng.lng, 
+                            callsign: state.callsign, 
+                            owner: state.callsign, 
+                            type: 'ally', 
+                            createdAt: Date.now(), 
+                            expiresAt: Date.now() + (MARKER_LIFETIME * 1000), 
+                            encKey, 
+                            team 
+                        };
+                        
+                        setMarkers(prev => [...prev, newMarker]);
+                        
+                        let newCooldown = 0;
+                        if (state.role === 'fighter' || state.role === 'sniper') {
+                            newCooldown = 15;
+                        } else if (myCount + 1 >= 3) {
+                            newCooldown = 10;
+                        }
+                        setMarkerCooldown(newCooldown);
+                        
+                        api.sendEvent('sync_marker', { action: 'add', marker: newMarker });
+                    });
+
                     const container = mapElRef.current;
                     const ro = new ResizeObserver(() => { if (mapRef.current) mapRef.current.invalidateSize(); });
                     if (container) ro.observe(container);
@@ -934,7 +975,7 @@
                 } catch (err) { console.error("Map init error:", err); }
             }, []);
 
-            // ИСПРАВЛЕНИЕ: Авто-центрирование при получении GPS
+            // ИСПРАВЛЕНИЕ 3: Авто-центрирование при получении GPS
             useEffect(() => {
                 if (mapRef.current && currentGps) {
                     mapRef.current.setView([currentGps.lat, currentGps.lng], 17);
@@ -978,7 +1019,7 @@
                 }
             }, [markerCooldown]);
 
-            // ИСПРАВЛЕНИЕ: Подписка на sync_marker
+            // ИСПРАВЛЕНИЕ 5: Синхронизация меток по MQTT
             useEffect(() => {
                 const unsub = api.subscribe('sync_marker', (data) => {
                     if (data.encKey !== encKey || data.team !== team) return;
@@ -1012,26 +1053,6 @@
                 } catch (err) {}
             }, [markers, callsign]);
 
-            const handleMapClick = (latlng) => {
-                // ИСПРАВЛЕНИЕ: Строгая проверка лимита и КД
-                const myMarkers = markers.filter(m => m.owner === callsign && m.expiresAt > Date.now());
-                if (markerCooldown > 0 || myMarkers.length >= MAX_MARKERS) {
-                    playErrorSound();
-                    return;
-                }
-                const newMarker = { id: crypto.randomUUID(), lat: latlng.lat, lng: latlng.lng, callsign, owner: callsign, type: 'ally', createdAt: Date.now(), expiresAt: Date.now() + (MARKER_LIFETIME * 1000), encKey, team };
-                setMarkers(prev => [...prev, newMarker]);
-                
-                if (role === 'fighter' || role === 'sniper') {
-                    setMarkerCooldown(15);
-                } else if (myMarkers.length + 1 >= 3) {
-                    setMarkerCooldown(10);
-                }
-                
-                // ИСПРАВЛЕНИЕ: Отправка через sync_marker
-                api.sendEvent('sync_marker', { action: 'add', marker: newMarker });
-            };
-
             const removeMarker = (id, isMine) => {
                 if (!isMine) return;
                 setMarkers(prev => prev.filter(m => m.id !== id));
@@ -1050,6 +1071,12 @@
                         <div className="flex gap-2">
                             <button onClick={() => { playClick(); setMapLayer('scheme'); }} className={`px-2 py-1 text-[10px] rounded border ${mapLayer === 'scheme' ? 'bg-amber text-black border-amber' : 'border-khaki text-tactical'}`}>СХЕМА</button>
                             <button onClick={() => { playClick(); setMapLayer('satellite'); }} className={`px-2 py-1 text-[10px] rounded border ${mapLayer === 'satellite' ? 'bg-amber text-black border-amber' : 'border-khaki text-tactical'}`}>СПУТНИК</button>
+                            {/* ИСПРАВЛЕНИЕ 3: Кнопка "Я" перенесена в верхнюю панель */}
+                            {currentGps && (
+                                <button onClick={() => { if (mapRef.current) mapRef.current.setView([currentGps.lat, currentGps.lng], 17); }} className="px-2 py-1 text-[10px] rounded border bg-amber text-black border-amber font-bold">
+                                    📍 Я
+                                </button>
+                            )}
                         </div>
                     </div>
                     {leafletError ? (
@@ -1059,12 +1086,6 @@
                             <div className="absolute inset-0 tactical-grid-bg"></div>
                             <div ref={mapElRef} style={{ height: '100%', width: '100%', display: 'block', position: 'relative' }} className="z-10" />
                             <div className="absolute top-2 left-2 z-[400] bg-black/70 text-[10px] text-tactical px-2 py-1 rounded border border-khaki pointer-events-none">МЕТКИ: {myCount} / {MAX_MARKERS} {markerCooldown > 0 && `(CD: ${markerCooldown}с)`}</div>
-                            {/* ИСПРАВЛЕНИЕ: Кнопка "Я" */}
-                            {currentGps && (
-                                <button onClick={() => { if (mapRef.current) mapRef.current.setView([currentGps.lat, currentGps.lng], 17); }} className="absolute bottom-2 right-2 z-[400] bg-amber text-black text-xs font-bold px-3 py-1 rounded border border-amber shadow-lg hover:bg-amber-glow transition">
-                                    📍 Я
-                                </button>
-                            )}
                         </div>
                     )}
                     <button onClick={() => { playClick(); markers.filter(m => m.owner === callsign).forEach(m => removeMarker(m.id, true)); }} disabled={myCount === 0} className="py-2 bg-black/40 border border-blood text-blood text-xs font-bold rounded disabled:opacity-30 active:bg-blood active:text-black transition">УБРАТЬ МОИ МЕТКИ</button>
@@ -1140,11 +1161,6 @@
                         <div className="flex-1 min-h-[300px] rounded-lg border-2 border-amber overflow-hidden relative bg-black">
                             <div ref={mapElRef} style={{ height: '100%', width: '100%', display: 'block', position: 'relative' }} className="z-10" />
                             <div className="absolute top-2 left-2 z-[400] bg-black/70 text-[10px] text-amber px-2 py-1 rounded border border-amber pointer-events-none">РАДИУС СКАНИРОВАНИЯ: 25 м</div>
-                            {currentGps && (
-                                <button onClick={() => { if (mapRef.current) mapRef.current.setView([currentGps.lat, currentGps.lng], 17); }} className="absolute bottom-2 right-2 z-[400] bg-amber text-black text-xs font-bold px-3 py-1 rounded border border-amber shadow-lg hover:bg-amber-glow transition">
-                                    📍 Я
-                                </button>
-                            )}
                         </div>
                     )}
                     <div className="grid grid-cols-2 gap-2">
@@ -1329,11 +1345,6 @@
                             {!currentGps && !testMode && <div className="absolute top-2 left-2 right-2 bg-blood/80 text-white text-xs p-2 rounded text-center z-20">GPS не получен</div>}
                             <button onClick={() => { playClick(); setTestMode((t) => !t); }} className="absolute top-2 right-2 z-20 bg-amber text-black text-[10px] px-2 py-1 rounded font-bold">{testMode ? 'GPS: ТЕСТ' : 'ТЕСТ GPS'}</button>
                             {target && (<div className="absolute bottom-2 left-2 right-2 z-20 bg-black/80 text-amber text-xs p-2 rounded border border-amber">Цель: {target.lat.toFixed(5)}, {target.lng.toFixed(5)} {currentGps && `• ${haversine(currentGps, target).toFixed(0)} м от вас`}</div>)}
-                            {currentGps && (
-                                <button onClick={() => { if (mapRef.current) mapRef.current.setView([currentGps.lat, currentGps.lng], 17); }} className="absolute bottom-2 right-2 z-[400] bg-amber text-black text-xs font-bold px-3 py-1 rounded border border-amber shadow-lg hover:bg-amber-glow transition">
-                                    📍 Я
-                                </button>
-                            )}
                         </div>
                     )}
                     <div className="grid grid-cols-3 gap-1">
@@ -1352,7 +1363,7 @@
         // ===== MAIN APP =====
         function App() {
             const [screen, setScreen] = useState('login');
-            const [previousScreen, setPreviousScreen] = useState('lobby'); // ИСПРАВЛЕНИЕ: Для возврата из выбора класса
+            const [previousScreen, setPreviousScreen] = useState('lobby');
             const [callsign, setCallsign] = useState('ГРАНИТ-2');
             const [roomCode, setRoomCode] = useState('');
             const [isHost, setIsHost] = useState(false);
@@ -1375,7 +1386,7 @@
             
             const [lobbyPlayers, setLobbyPlayers] = useState([]);
             const gps = useGPS();
-            const [mockGps, setMockGps] = useState(null); // ИСПРАВЛЕНИЕ: Тест GPS
+            const [mockGps, setMockGps] = useState(null);
             const [isDead, setIsDead] = useState(false);
             const [jamming, setJamming] = useState({ active: false, mode: null });
             const [concussed, setConcussed] = useState(false);
@@ -1567,7 +1578,6 @@
                 api.sendEvent('sniper_kill', { sniper: sniperName, target: targetName, team: sniperTeam });
             }, []);
 
-            // ИСПРАВЛЕНИЕ: Функция открытия выбора класса с запоминанием предыдущего экрана
             const openClassSelection = () => {
                 setPreviousScreen(screen);
                 setScreen('class_selection');
@@ -1595,7 +1605,6 @@
             }
 
             if (screen === 'class_selection') {
-                // ИСПРАВЛЕНИЕ: Возврат на previousScreen (бой или лобби)
                 return <ClassSelectionScreen onSelect={(r) => { setRole(r); setScreen(previousScreen); playClick(); }} onBack={() => { setScreen(previousScreen); playClick(); }} currentRole={role} radioFormat={radioFormat} />;
             }
 
@@ -1618,7 +1627,6 @@
             }
 
             if (isDead) {
-                const canRespawn = lifeType === 'team' || (lifeType === 'personal' && personalLives > 0);
                 const isEliminated = lifeType === 'personal' && personalLives === 0;
                 return (
                     <div className="h-full w-full flex flex-col bg-black items-center justify-center text-blood p-6 text-center">
