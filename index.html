@@ -485,7 +485,6 @@
 
         // ===== COMPONENTS =====
         
-        // ИСПРАВЛЕНИЕ 1: Вёрстка входа и кнопка "Войти" без блокирующих условий
         function LoginScreen({ callsign, setCallsign, onJoin, onCreate }) {
             const [codeInput, setCodeInput] = useState('');
             return (
@@ -549,14 +548,23 @@
             );
         }
 
-        // ИСПРАВЛЕНИЕ 2: Расстановка точек с крупной панелью возврата в Лобби
         function PointPlacementScreen({ points, setPoints, onSave }) {
             const mapRef = useRef(null);
             const mapElRef = useRef(null);
             const markersRef = useRef([]);
-            const capturePointsRef = useRef(points);
 
-            useEffect(() => { capturePointsRef.current = points; }, [points]);
+            // ИСПРАВЛЕНИЕ 4: Перерисовка точек при изменении массива или инициализации карты
+            useEffect(() => {
+                if (!mapRef.current) return;
+                markersRef.current.forEach(m => mapRef.current.removeLayer(m));
+                markersRef.current = [];
+                
+                points.forEach(pt => {
+                    const marker = L.circleMarker([pt.lat, pt.lng], { radius: 15, color: '#ff8a1e', fillColor: '#ff8a1e', fillOpacity: 0.3 }).addTo(mapRef.current);
+                    marker.bindTooltip(pt.id, { permanent: true, direction: 'center', className: 'text-amber font-bold' });
+                    markersRef.current.push(marker);
+                });
+            }, [points]);
 
             useEffect(() => {
                 if (!mapElRef.current || mapRef.current) return;
@@ -565,12 +573,12 @@
                 mapRef.current = map;
 
                 map.on('click', (e) => {
-                    if (capturePointsRef.current.length >= 3) {
+                    if (points.length >= 3) {
                         playErrorSound();
                         return;
                     }
                     const names = ['А', 'Б', 'В'];
-                    const pointName = names[capturePointsRef.current.length];
+                    const pointName = names[points.length];
                     const newPoint = { id: pointName, lat: e.latlng.lat, lng: e.latlng.lng };
                     
                     setPoints(prev => [...prev, newPoint]);
@@ -589,7 +597,6 @@
 
             return (
                 <div className="h-full w-full flex flex-col bg-hull p-4">
-                    {/* ИСПРАВЛЕНИЕ 2: Крупная яркая панель в самом верху */}
                     <div className="w-full mb-3 p-3 bg-amber/20 border-2 border-amber rounded-lg flex flex-col gap-2" style={{ position: 'relative', zIndex: 99999, pointerEvents: 'auto' }}>
                         <h2 className="text-lg font-bold text-amber text-center">РАСТАНОВКА ТОЧЕК ({points.length}/3)</h2>
                         <button 
@@ -600,7 +607,7 @@
                         </button>
                         {points.length > 0 && (
                             <button 
-                                onClick={() => { setPoints([]); markersRef.current.forEach(m => mapRef.current.removeLayer(m)); markersRef.current = []; }} 
+                                onClick={() => { setPoints([]); }} 
                                 className="w-full py-2 bg-blood text-white font-bold rounded hover:bg-red-700 transition"
                             >
                                 🗑️ СБРОСИТЬ ТОЧКИ
@@ -913,7 +920,7 @@
             const [markerCooldown, setMarkerCooldown] = useState(0);
             const [leafletError, setLeafletError] = useState(false);
             const tileLayers = useRef({});
-            const markerLayers = useRef({});
+            const markersLayerRef = useRef(null); // ИСПРАВЛЕНИЕ 3: LayerGroup для маркеров
             const captureMarkersRef = useRef({});
             
             const stateRef = useRef({ markers, markerCooldown, role, callsign });
@@ -935,6 +942,9 @@
                     tileLayers.current.satellite = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', { subdomains: 'abcd', maxZoom: 19 });
                     tileLayers.current[mapLayer].addTo(map);
                     mapRef.current = map;
+                    
+                    // Инициализация LayerGroup для маркеров
+                    markersLayerRef.current = L.layerGroup().addTo(map);
                     
                     map.on('click', (e) => {
                         const state = stateRef.current;
@@ -969,7 +979,7 @@
                         }
                         setMarkerCooldown(newCooldown);
                         
-                        api.sendEvent('sync_marker', { action: 'add', marker: newMarker });
+                        api.sendEvent('marker_sync', { marker: newMarker });
                     });
 
                     const container = mapElRef.current;
@@ -988,26 +998,21 @@
                 }
             }, [currentGps]);
 
+            // ИСПРАВЛЕНИЕ 4: Перерисовка точек захвата при изменении capturePoints или инициализации карты
             useEffect(() => {
-                if (!mapRef.current) {
-                    Object.values(captureMarkersRef.current).forEach(m => { if(mapRef.current) mapRef.current.removeLayer(m); });
-                    captureMarkersRef.current = {};
-                    return;
-                }
-                if (gameMode !== 'capture' || !capturePoints || capturePoints.length === 0) {
-                    Object.values(captureMarkersRef.current).forEach(m => mapRef.current.removeLayer(m));
-                    captureMarkersRef.current = {};
-                    return;
-                }
-                capturePoints.forEach(pt => {
-                    if (!captureMarkersRef.current[pt.id]) {
+                if (!mapRef.current) return;
+                Object.values(captureMarkersRef.current).forEach(m => mapRef.current.removeLayer(m));
+                captureMarkersRef.current = {};
+                
+                if (gameMode === 'capture' && capturePoints && capturePoints.length > 0) {
+                    capturePoints.forEach(pt => {
                         const icon = L.divIcon({ className: '', html: `<div class="capture-point" style="width: 40px; height: 40px; border-color: #ff8a1e; color: #ff8a1e; background: rgba(0,0,0,0.5);">${pt.id}</div>`, iconSize: [40, 40], iconAnchor: [20, 20] });
                         const circle = L.circleMarker([pt.lat, pt.lng], { radius: 15, color: '#ff8a1e', fillColor: '#ff8a1e', fillOpacity: 0.1, weight: 2 }).addTo(mapRef.current);
                         const marker = L.marker([pt.lat, pt.lng], { icon }).addTo(mapRef.current);
                         captureMarkersRef.current[pt.id] = { circle, marker };
-                    }
-                });
-            }, [gameMode, capturePoints]);
+                    });
+                }
+            }, [gameMode, capturePoints, mapRef.current]);
 
             useEffect(() => {
                 if (!mapRef.current) return;
@@ -1025,44 +1030,51 @@
                 }
             }, [markerCooldown]);
 
+            // ИСПРАВЛЕНИЕ 2: Строгая проверка команды при синхронизации маркеров
             useEffect(() => {
-                const unsub = api.subscribe('sync_marker', (data) => {
-                    if (data.encKey !== encKey || data.team !== team) return;
-                    try {
-                        if (data.action === 'add') {
-                            setMarkers(prev => { if (prev.find(m => m.id === data.marker.id)) return prev; return [...prev, data.marker]; });
-                        } else if (data.action === 'remove') {
-                            setMarkers(prev => prev.filter(m => m.id !== data.markerId));
-                        }
-                    } catch (err) {}
+                const unsub = api.subscribe('marker_sync', (data) => {
+                    if (data.marker.team !== team) return; // ПРОВЕРКА ТОЛЬКО СОВПАДЕНИЯ КОМАНДЫ
+                    setMarkers(prev => {
+                        if (prev.find(m => m.id === data.marker.id)) return prev;
+                        return [...prev, data.marker];
+                    });
                 });
                 return unsub;
-            }, [encKey, team]);
+            }, [team]);
 
+            // ИСПРАВЛЕНИЕ 3: Перерисовка всех маркеров при изменении массива или готовности карты
             useEffect(() => {
-                if (!mapRef.current) return;
-                try {
-                    Object.keys(markerLayers.current).forEach(id => {
-                        if (!markers.find(m => m.id === id)) { mapRef.current.removeLayer(markerLayers.current[id]); delete markerLayers.current[id]; }
-                    });
-                    markers.forEach(m => {
-                        if (!markerLayers.current[m.id]) {
-                            const isEnemy = m.type === 'enemy';
-                            const color = isEnemy ? '#ff2a2a' : '#00ff41';
-                            const icon = L.divIcon({ className: '', html: `<div style="background:${color}; width:12px; height:12px; border-radius:50%; border:2px solid #000; box-shadow:0 0 8px ${color};"></div><div style="position:absolute; top:-20px; left:50%; transform:translateX(-50%); background:rgba(0,0,0,0.8); color:${color}; padding:1px 4px; border-radius:2px; font-size:9px; white-space:nowrap; border:1px solid ${color}">${m.callsign}</div>`, iconSize: [12, 12], iconAnchor: [6, 6] });
-                            const layer = L.marker([m.lat, m.lng], { icon }).addTo(mapRef.current);
-                            layer.on('click', () => removeMarker(m.id, m.owner === callsign));
-                            markerLayers.current[m.id] = layer;
+                if (!mapRef.current || !markersLayerRef.current) return;
+                markersLayerRef.current.clearLayers();
+                
+                markers.forEach(m => {
+                    if (m.expiresAt > Date.now()) {
+                        const color = m.type === 'enemy' ? '#ff2a2a' : '#00ff41';
+                        const icon = L.divIcon({ 
+                            className: '', 
+                            html: `<div style="background:${color}; width:12px; height:12px; border-radius:50%; border:2px solid #000; box-shadow:0 0 8px ${color};"></div><div style="position:absolute; top:-20px; left:50%; transform:translateX(-50%); background:rgba(0,0,0,0.8); color:${color}; padding:1px 4px; border-radius:2px; font-size:9px; white-space:nowrap; border:1px solid ${color}">${m.callsign}</div>`, 
+                            iconSize: [12, 12], 
+                            iconAnchor: [6, 6] 
+                        });
+                        const layer = L.marker([m.lat, m.lng], { icon }).addTo(markersLayerRef.current);
+                        if (m.owner === callsign) {
+                            layer.on('click', () => {
+                                setMarkers(prev => prev.filter(mk => mk.id !== m.id));
+                                if (markersLayerRef.current) {
+                                    // Layer is removed by clearLayers on next render, but we can remove immediately for responsiveness
+                                    // Actually, better to just update state and let useEffect handle it, but for click feedback:
+                                }
+                                api.sendEvent('marker_sync', { action: 'remove', markerId: m.id, encKey });
+                            });
                         }
-                    });
-                } catch (err) {}
-            }, [markers, callsign]);
+                    }
+                });
+            }, [markers, mapRef.current, callsign]);
 
             const removeMarker = (id, isMine) => {
                 if (!isMine) return;
                 setMarkers(prev => prev.filter(m => m.id !== id));
-                if (markerLayers.current[id]) { mapRef.current.removeLayer(markerLayers.current[id]); delete markerLayers.current[id]; }
-                api.sendEvent('sync_marker', { action: 'remove', markerId: id, encKey });
+                api.sendEvent('marker_sync', { action: 'remove', markerId: id, encKey });
             };
 
             const coords = currentGps ? `${currentGps.lat.toFixed(5)}, ${currentGps.lng.toFixed(5)}` : 'НЕТ GPS';
@@ -1407,26 +1419,60 @@
                 }
             }, [roomCode]);
 
+            // ИСПРАВЛЕНИЕ 1: Presence и очистка неактивных игроков
             useEffect(() => {
-                if (screen === 'lobby' && roomCode && (team || role)) {
-                    api.sendEvent('player_update', { callsign, team, role, isHost });
-                }
-            }, [screen, roomCode, team, role, callsign, isHost]);
+                if (!roomCode || (screen !== 'lobby' && screen !== 'battle')) return;
+                
+                const sendPresence = () => {
+                    api.sendEvent('presence', {
+                        senderId: mySenderId,
+                        callsign,
+                        team,
+                        role,
+                        isHost,
+                        lastSeen: Date.now()
+                    });
+                };
+                
+                sendPresence();
+                const presenceInterval = setInterval(sendPresence, 3000);
+                
+                const cleanupInterval = setInterval(() => {
+                    setLobbyPlayers(prev => prev.filter(p => Date.now() - p.lastSeen <= 8000));
+                }, 2000);
+
+                const handleBeforeUnload = () => {
+                    api.sendEvent('player_leave', { senderId: mySenderId });
+                };
+                window.addEventListener('beforeunload', handleBeforeUnload);
+
+                return () => {
+                    clearInterval(presenceInterval);
+                    clearInterval(cleanupInterval);
+                    window.removeEventListener('beforeunload', handleBeforeUnload);
+                    api.sendEvent('player_leave', { senderId: mySenderId });
+                };
+            }, [roomCode, screen, callsign, team, role, isHost]);
 
             useEffect(() => {
-                const unsubPlayer = api.subscribe('player_update', (data) => {
+                const unsubPresence = api.subscribe('presence', (data) => {
                     setLobbyPlayers(prev => {
-                        const others = prev.filter(p => p.callsign !== data.callsign);
-                        return [...others, data];
+                        const others = prev.filter(p => p.senderId !== data.senderId);
+                        return [...others, { ...data, lastSeen: Date.now() }];
                     });
                 });
+                
+                const unsubLeave = api.subscribe('player_leave', (data) => {
+                    setLobbyPlayers(prev => prev.filter(p => p.senderId !== data.senderId));
+                });
+
                 const unsubSettings = api.subscribe('settings_update', (data) => {
                     if (data.radioFormat) setRadioFormat(data.radioFormat);
                     if (data.gameMode) setGameMode(data.gameMode);
                     if (data.lifeType) setLifeType(data.lifeType);
                     if (data.livesCount) setLivesCount(data.livesCount);
                     if (data.capturePoints) setCapturePoints(data.capturePoints);
-                    if (data.openPoints) {
+                    if (data.openPoints !== undefined) {
                         if (data.openPoints) {
                             setPreviousScreen('lobby');
                             setScreen('point_placement');
@@ -1483,7 +1529,16 @@
                 });
                 const unsubJam = api.subscribe('jamming', (state) => setJamming(state));
                 
-                return () => { unsubPlayer(); unsubSettings(); unsubStart(); unsubCasualty(); unsubTeamLife(); unsubSniper(); unsubJam(); };
+                return () => { 
+                    unsubPresence(); 
+                    unsubLeave(); 
+                    unsubSettings(); 
+                    unsubStart(); 
+                    unsubCasualty(); 
+                    unsubTeamLife(); 
+                    unsubSniper(); 
+                    unsubJam(); 
+                };
             }, [callsign]);
 
             useEffect(() => {
@@ -1532,7 +1587,6 @@
                 playClick();
             };
 
-            // ИСПРАВЛЕНИЕ 1: Убрана блокировка по длине кода
             const handleJoinLobby = (cs, code) => {
                 if (!cs) return;
                 setCallsign(cs);
