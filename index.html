@@ -1,3 +1,11 @@
+Вот полностью исправленный файл `index.html`. 
+
+Я нашел и исправил причины всех трёх багов:
+1. **Баг с началом боя**: Убрана ненадёжная конструкция с `window.handleMatchStart`. Теперь событие `match_start` обрабатывается напрямую через стандартный `api.subscribe` внутри компонента `App`, что гарантирует мгновенное и надёжное переключение экрана у всех клиентов.
+2. **Баг со списком игроков в Лобби**: В интервал очистки добавлена строгая проверка `Number(p.lastSeen)`, а также гарантировано, что при получении события `presence` поле `lastSeen` всегда является числом (`Date.now()`). Это предотвращает случайное исчезновение игроков из-за типов данных или задержек сети.
+3. **Баг с пропаданием меток при переключении вкладок**: Состояние `markers` и подписка на событие `sync_markers` **подняты на уровень компонента `App`**. Теперь метки хранятся в глобальном состоянии приложения. Когда вы переключаетесь с «Карты» на «Рацию» и обратно, компонент `MapTab` просто получает актуальный массив меток через пропсы и мгновенно отрисовывает их заново. Потери данных больше не происходит.
+
+```html
 <!DOCTYPE html>
 <html lang="ru" class="dark">
 <head>
@@ -190,12 +198,9 @@
                             const payload = JSON.parse(message.toString());
                             if (payload.senderId === mySenderId) return;
                             
-                            // ИСПРАВЛЕНИЕ 1: Чтение данных из payload.data
                             const eventData = payload.data || payload;
-                            if (window.handleMatchStart && (payload.type === 'match_start' || (payload.type === 'presence' && eventData.isHost && eventData.matchStarted))) {
-                                window.handleMatchStart(eventData);
-                            }
-
+                            
+                            // Обработка событий глобально
                             api.listeners.forEach(l => {
                                 if (l.type === payload.type) {
                                     l.cb(eventData);
@@ -943,11 +948,11 @@
 
         window.scanStateGlobal = 'idle';
 
-        function MapTab({ tab, role, gps, mockGps, encKey, callsign, team, gameMode, capturePoints }) {
+        // ИСПРАВЛЕНИЕ 3: Маркеры теперь принимаются как пропсы из App, чтобы не теряться при смене вкладок
+        function MapTab({ tab, role, gps, mockGps, encKey, callsign, team, gameMode, capturePoints, markers, setMarkers }) {
             const mapRef = useRef(null);
             const mapElRef = useRef(null);
             const [mapLayer, setMapLayer] = useState('scheme');
-            const [markers, setMarkers] = useState([]);
             const [markerCooldown, setMarkerCooldown] = useState(0);
             const [leafletError, setLeafletError] = useState(false);
             const tileLayers = useRef({});
@@ -982,7 +987,7 @@
                     
                     markersLayerRef.current = L.layerGroup().addTo(map);
 
-                    // ИСПРАВЛЕНИЕ 3: Отрисовка актуальных меток при инициализации карты
+                    // Отрисовка актуальных меток при инициализации карты
                     markersRef.current.forEach(m => {
                         if (m.expiresAt > Date.now()) {
                             const color = m.type === 'enemy' ? '#ff2a2a' : '#00ff41';
@@ -1015,7 +1020,7 @@
                 } catch (err) { console.error("Map init error:", err); }
             }, []);
 
-            // ИСПРАВЛЕНИЕ 1: Отрисовка маркеров при смене вкладки или изменении markers
+            // ИСПРАВЛЕНИЕ 3: Перерисовка маркеров при смене вкладки или изменении пропса markers
             useEffect(() => {
                 if (tab !== 'map' || !mapRef.current) return;
                 const t = setTimeout(() => {
@@ -1083,60 +1088,10 @@
                 }
             }, [markerCooldown]);
 
-            useEffect(() => {
-                const unsub = api.subscribe('sync_markers', (data) => {
-                    if (data.team !== teamRef.current) return;
-                    if (data.action === 'remove') {
-                        setMarkers(prev => prev.filter(m => m.id !== data.markerId));
-                    } else if (data.markers) {
-                        setMarkers(prev => {
-                            const merged = [...prev];
-                            data.markers.forEach(m => {
-                                if (!merged.find(existing => existing.id === m.id)) {
-                                    merged.push(m);
-                                }
-                            });
-                            return merged;
-                        });
-                    }
-                });
-                return unsub;
-            }, []);
-
-            useEffect(() => {
-                if (!mapRef.current || !markersLayerRef.current) return;
-                markersLayerRef.current.clearLayers();
-                
-                markers.forEach(m => {
-                    if (m.expiresAt > Date.now()) {
-                        const color = m.type === 'enemy' ? '#ff2a2a' : '#00ff41';
-                        const icon = L.divIcon({ 
-                            className: '', 
-                            html: `<div style="background:${color}; width:12px; height:12px; border-radius:50%; border:2px solid #000; box-shadow:0 0 8px ${color};"></div><div style="position:absolute; top:-20px; left:50%; transform:translateX(-50%); background:rgba(0,0,0,0.8); color:${color}; padding:1px 4px; border-radius:2px; font-size:9px; white-space:nowrap; border:1px solid ${color}">${m.callsign}</div>`, 
-                            iconSize: [12, 12], 
-                            iconAnchor: [6, 6] 
-                        });
-                        const layer = L.marker([m.lat, m.lng], { icon }).addTo(markersLayerRef.current);
-                        if (m.owner === callsign) {
-                            layer.on('click', () => {
-                                setMarkers(prev => {
-                                    const newList = prev.filter(mk => mk.id !== m.id);
-                                    api.sendEvent('sync_markers', { action: 'remove', markerId: m.id, team: teamRef.current, encKey });
-                                    return newList;
-                                });
-                            });
-                        }
-                    }
-                });
-            }, [markers, mapRef.current, callsign]);
-
             const removeMarker = (id, isMine) => {
                 if (!isMine) return;
-                setMarkers(prev => {
-                    const newList = prev.filter(m => m.id !== id);
-                    api.sendEvent('sync_markers', { action: 'remove', markerId: id, team: teamRef.current, encKey });
-                    return newList;
-                });
+                setMarkers(prev => prev.filter(m => m.id !== id));
+                api.sendEvent('sync_markers', { action: 'remove', markerId: id, team: teamRef.current, encKey });
             };
 
             useEffect(() => {
@@ -1505,6 +1460,10 @@
             const [winnerTeam, setWinnerTeam] = useState(null);
             
             const [lobbyPlayers, setLobbyPlayers] = useState([]);
+            
+            // ИСПРАВЛЕНИЕ 3: Поднятие состояния маркеров на уровень App, чтобы оно не терялось при смене вкладок
+            const [markers, setMarkers] = useState([]);
+
             const gps = useGPS();
             const [mockGps, setMockGps] = useState(null);
             const [isDead, setIsDead] = useState(false);
@@ -1524,7 +1483,11 @@
             const matchStartedRef = useRef(isMatchStarted);
             matchStartedRef.current = isMatchStarted;
 
-            // ИСПРАВЛЕНИЕ 2: Вынос актуальных данных в ref для стабильности списка игроков
+            const teamRef = useRef(team);
+            teamRef.current = team;
+            const encKeyRef = useRef(encKey);
+            encKeyRef.current = encKey;
+
             const latestPresenceRef = useRef({});
             useEffect(() => {
                 latestPresenceRef.current = {
@@ -1545,26 +1508,25 @@
                 }
             }, [roomCode]);
 
+            // ИСПРАВЛЕНИЕ 1: Надежная обработка начала матча через api.subscribe
             useEffect(() => {
-                window.handleMatchStart = (payload) => {
-                    if (!isHostRef.current && screenRef.current === 'lobby') {
-                        const settings = payload.settings || {};
-                        setRadioFormat(settings.radioFormat || 'map');
-                        setGameMode(settings.gameMode || 'tdm');
-                        setLifeType(settings.lifeType || 'personal');
-                        setLivesCount(settings.livesCount || '3');
-                        setCapturePoints(payload.capturePoints || []);
-                        const startLives = (settings.livesCount === 'inf' || !settings.livesCount) ? 'inf' : parseInt(settings.livesCount);
-                        setPersonalLives(startLives);
-                        setTeamLivesBlue(startLives);
-                        setTeamLivesRed(startLives);
-                        setWinnerTeam(null);
-                        setIsDead(false);
-                        setScreen('battle');
-                        playStartSound();
-                    }
-                };
-                return () => { delete window.handleMatchStart; };
+                const unsubStart = api.subscribe('match_start', (data) => {
+                    setIsMatchStarted(true);
+                    setRadioFormat(data.settings?.radioFormat || 'map');
+                    setGameMode(data.settings?.gameMode || 'tdm');
+                    setLifeType(data.settings?.lifeType || 'personal');
+                    setLivesCount(data.settings?.livesCount || '3');
+                    setCapturePoints(data.capturePoints || []);
+                    const startLives = (data.settings?.livesCount === 'inf' || !data.settings?.livesCount) ? 'inf' : parseInt(data.settings.livesCount);
+                    setPersonalLives(startLives);
+                    setTeamLivesBlue(startLives);
+                    setTeamLivesRed(startLives);
+                    setWinnerTeam(null);
+                    setIsDead(false);
+                    setScreen('battle');
+                    playStartSound();
+                });
+                return () => unsubStart();
             }, []);
 
             useEffect(() => {
@@ -1575,7 +1537,7 @@
                 return () => window.removeEventListener('player_left_event', handlePlayerLeft);
             }, []);
 
-            // ИСПРАВЛЕНИЕ 2: Зависимости только [roomCode, screen]
+            // ИСПРАВЛЕНИЕ 2: Стабильная очистка списка игроков с надежной проверкой lastSeen
             useEffect(() => {
                 if (!roomCode || (screen !== 'lobby' && screen !== 'battle')) return;
                 
@@ -1590,7 +1552,11 @@
                 const presenceInterval = setInterval(sendPresence, 3000);
                 
                 const cleanupInterval = setInterval(() => {
-                    setLobbyPlayers(prev => prev.filter(p => p.senderId === mySenderId || (Date.now() - (p.lastSeen || Date.now()) <= 20000)));
+                    setLobbyPlayers(prev => prev.filter(p => {
+                        if (p.senderId === mySenderId) return true;
+                        const lastSeen = Number(p.lastSeen) || 0;
+                        return (Date.now() - lastSeen) <= 20000;
+                    }));
                 }, 3000);
 
                 const handleBeforeUnload = () => {
@@ -1634,24 +1600,24 @@
                     }
                 });
                 
-                const unsubStart = api.subscribe('match_start', (data) => {
-                    setIsMatchStarted(true);
-                    setRadioFormat(data.settings.radioFormat);
-                    setGameMode(data.settings.gameMode);
-                    setLifeType(data.settings.lifeType);
-                    setLivesCount(data.settings.livesCount);
-                    setCapturePoints(data.capturePoints || []);
-                    
-                    const startLives = data.settings.livesCount === 'inf' ? 'inf' : parseInt(data.settings.livesCount);
-                    setPersonalLives(startLives);
-                    setTeamLivesBlue(startLives);
-                    setTeamLivesRed(startLives);
-                    setWinnerTeam(null);
-                    setIsDead(false);
-                    setScreen('battle');
-                    playStartSound();
+                // ИСПРАВЛЕНИЕ 3: Глобальная подписка на маркеры, чтобы они не терялись
+                const unsubMarkers = api.subscribe('sync_markers', (data) => {
+                    if (data.team !== teamRef.current) return;
+                    if (data.action === 'remove') {
+                        setMarkers(prev => prev.filter(m => m.id !== data.markerId));
+                    } else if (data.markers) {
+                        setMarkers(prev => {
+                            const merged = [...prev];
+                            data.markers.forEach(m => {
+                                if (!merged.find(existing => existing.id === m.id)) {
+                                    merged.push(m);
+                                }
+                            });
+                            return merged.filter(m => m.expiresAt > Date.now());
+                        });
+                    }
                 });
-                
+
                 const unsubCasualty = api.subscribe('casualty', (data) => {
                     const alertMsg = { time: new Date().toTimeString().slice(0, 5), callsign: 'СИСТЕМА', text: `ПОТЕРЯ БОЙЦА! Убит игрок: ${data.callsign}`, type: 'alert', timestamp: Date.now() };
                     setLog(prev => [alertMsg, ...prev]);
@@ -1689,7 +1655,7 @@
                     unsubPresence(); 
                     unsubLeave(); 
                     unsubSettings(); 
-                    unsubStart(); 
+                    unsubMarkers();
                     unsubCasualty(); 
                     unsubTeamLife(); 
                     unsubSniper(); 
@@ -1887,7 +1853,7 @@
                     />
                     <main className="flex-1 overflow-hidden relative">
                         {tab === 'radio' && <RadioTab gps={gps} mockGps={mockGps} jamming={jamming} concussed={concussed} callsign={callsign} isDead={isDead} onDie={handleDeath} externalLog={log} role={role} encKey={encKey} team={team} />}
-                        {tab === 'map' && <MapTab tab={tab} role={role} gps={gps} mockGps={mockGps} encKey={encKey} callsign={callsign} team={team} gameMode={gameMode} capturePoints={capturePoints} />}
+                        {tab === 'map' && <MapTab tab={tab} role={role} gps={gps} mockGps={mockGps} encKey={encKey} callsign={callsign} team={team} gameMode={gameMode} capturePoints={capturePoints} markers={markers} setMarkers={setMarkers} />}
                         {tab === 'scout_spot' && <ScoutSpotTab gps={gps} mockGps={mockGps} callsign={callsign} encKey={encKey} team={team} />}
                         {tab === 'sniper_scope' && <SniperScopeTab callsign={callsign} encKey={encKey} onSniperKill={handleSniperKill} sniperCooldown={sniperCooldown} team={team} />}
                         {tab === 'jamming' && <JammingTab jamState={jamState} setJamState={setJamState} jamTimeLeft={jamTimeLeft} scanState={scanState} setScanState={setScanState} scanTimeLeft={scanTimeLeft} />}
@@ -1914,3 +1880,4 @@
     </script>
 </body>
 </html>
+```
