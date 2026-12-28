@@ -190,13 +190,15 @@
                             const payload = JSON.parse(message.toString());
                             if (payload.senderId === mySenderId) return;
                             
-                            if (window.handleMatchStart && (payload.type === 'match_start' || (payload.type === 'presence' && payload.isHost && payload.matchStarted))) {
-                                window.handleMatchStart(payload);
+                            // ИСПРАВЛЕНИЕ 1: Чтение данных из payload.data
+                            const eventData = payload.data || payload;
+                            if (window.handleMatchStart && (payload.type === 'match_start' || (payload.type === 'presence' && eventData.isHost && eventData.matchStarted))) {
+                                window.handleMatchStart(eventData);
                             }
 
                             api.listeners.forEach(l => {
                                 if (l.type === payload.type) {
-                                    l.cb(payload);
+                                    l.cb(eventData);
                                 }
                             });
                         } catch(e) {
@@ -979,6 +981,29 @@
                     mapRef.current = map;
                     
                     markersLayerRef.current = L.layerGroup().addTo(map);
+
+                    // ИСПРАВЛЕНИЕ 3: Отрисовка актуальных меток при инициализации карты
+                    markersRef.current.forEach(m => {
+                        if (m.expiresAt > Date.now()) {
+                            const color = m.type === 'enemy' ? '#ff2a2a' : '#00ff41';
+                            const icon = L.divIcon({ 
+                                className: '', 
+                                html: `<div style="background:${color}; width:12px; height:12px; border-radius:50%; border:2px solid #000; box-shadow:0 0 8px ${color};"></div><div style="position:absolute; top:-20px; left:50%; transform:translateX(-50%); background:rgba(0,0,0,0.8); color:${color}; padding:1px 4px; border-radius:2px; font-size:9px; white-space:nowrap; border:1px solid ${color}">${m.callsign}</div>`, 
+                                iconSize: [12, 12], 
+                                iconAnchor: [6, 6] 
+                            });
+                            const layer = L.marker([m.lat, m.lng], { icon }).addTo(markersLayerRef.current);
+                            if (m.owner === callsign) {
+                                layer.on('click', () => {
+                                    setMarkers(prev => {
+                                        const newList = prev.filter(mk => mk.id !== m.id);
+                                        api.sendEvent('sync_markers', { action: 'remove', markerId: m.id, team: teamRef.current, encKey });
+                                        return newList;
+                                    });
+                                });
+                            }
+                        }
+                    });
                     
                     const container = mapElRef.current;
                     const ro = new ResizeObserver(() => { if (mapRef.current) mapRef.current.invalidateSize(); });
@@ -1499,6 +1524,21 @@
             const matchStartedRef = useRef(isMatchStarted);
             matchStartedRef.current = isMatchStarted;
 
+            // ИСПРАВЛЕНИЕ 2: Вынос актуальных данных в ref для стабильности списка игроков
+            const latestPresenceRef = useRef({});
+            useEffect(() => {
+                latestPresenceRef.current = {
+                    senderId: mySenderId,
+                    callsign,
+                    team,
+                    role,
+                    isHost,
+                    matchStarted: matchStartedRef.current,
+                    settings: { radioFormat, gameMode, lifeType, livesCount },
+                    capturePoints
+                };
+            }, [callsign, team, role, isHost, radioFormat, gameMode, lifeType, livesCount, capturePoints]);
+
             useEffect(() => {
                 if (roomCode) {
                     api.setTopic(`chita/tactical/lobby_${roomCode}`);
@@ -1535,20 +1575,14 @@
                 return () => window.removeEventListener('player_left_event', handlePlayerLeft);
             }, []);
 
+            // ИСПРАВЛЕНИЕ 2: Зависимости только [roomCode, screen]
             useEffect(() => {
                 if (!roomCode || (screen !== 'lobby' && screen !== 'battle')) return;
                 
                 const sendPresence = () => {
                     api.sendEvent('presence', {
-                        senderId: mySenderId,
-                        callsign,
-                        team,
-                        role,
-                        isHost,
-                        lastSeen: Date.now(),
-                        matchStarted: matchStartedRef.current,
-                        settings: { radioFormat, gameMode, lifeType, livesCount },
-                        capturePoints: capturePoints
+                        ...latestPresenceRef.current,
+                        lastSeen: Date.now()
                     });
                 };
                 
@@ -1570,7 +1604,7 @@
                     window.removeEventListener('beforeunload', handleBeforeUnload);
                     api.sendEvent('player_leave', { senderId: mySenderId });
                 };
-            }, [roomCode, screen, callsign, team, role, isHost, radioFormat, gameMode, lifeType, livesCount, capturePoints]);
+            }, [roomCode, screen]);
 
             useEffect(() => {
                 const unsubPresence = api.subscribe('presence', (data) => {
