@@ -1422,6 +1422,7 @@
         }
         
         // ===== MAIN APP =====
+        // ===== MAIN APP =====
         function App() {
             const [screen, setScreen] = useState('login');
             const [previousScreen, setPreviousScreen] = useState('lobby');
@@ -1461,18 +1462,408 @@
             const [scanTimeLeft, setScanTimeLeft] = useState(240);
             const [sniperCooldown, setSniperCooldown] = useState(0);
 
+            // Рефы для актуальных значений в обработчиках MQTT
             const screenRef = useRef(screen);
-            screenRef.current = screen;
             const isHostRef = useRef(isHost);
-            isHostRef.current = isHost;
             const matchStartedRef = useRef(isMatchStarted);
-            matchStartedRef.current = isMatchStarted;
-
             const teamRef = useRef(team);
-            teamRef.current = team;
             const encKeyRef = useRef(encKey);
-            encKeyRef.current = encKey;
+            
+            // Синхронизация рефов с состоянием
+            useEffect(() => { screenRef.current = screen; }, [screen]);
+            useEffect(() => { isHostRef.current = isHost; }, [isHost]);
+            useEffect(() => { matchStartedRef.current = isMatchStarted; }, [isMatchStarted]);
+            useEffect(() => { teamRef.current = team; }, [team]);
+            useEffect(() => { encKeyRef.current = encKey; }, [encKey]);
 
+            // ИСПРАВЛЕНИЕ 1: Добавлен isMatchStarted в зависимости, чтобы presence обновлялся мгновенно
+            const latestPresenceRef = useRef({});
+            useEffect(() => {
+                latestPresenceRef.current = {
+                    senderId: mySenderId,
+                    callsign,
+                    team,
+                    role,
+                    isHost,
+                    matchStarted: isMatchStarted, // Используем state напрямую для надежности
+                    settings: { radioFormat, gameMode, lifeType, livesCount },
+                    capturePoints
+                };
+            }, [callsign, team, role, isHost, radioFormat, gameMode, lifeType, livesCount, capturePoints, isMatchStarted]);
+
+            useEffect(() => {
+                if (roomCode) {
+                    api.setTopic(`chita/tactical/lobby_${roomCode}`);
+                }
+            }, [roomCode]);
+
+            // Обработка начала матча (прямой сигнал)
+            useEffect(() => {
+                const unsubStart = api.subscribe('match_start', (data) => {
+                    console.log("Received match_start", data);
+                    // Применяем настройки
+                    if(data.settings) {
+                        setRadioFormat(data.settings.radioFormat || 'map');
+                        setGameMode(data.settings.gameMode || 'tdm');
+                        setLifeType(data.settings.lifeType || 'personal');
+                        setLivesCount(data.settings.livesCount || '3');
+                        
+                        const startLives = (data.settings.livesCount === 'inf' || !data.settings.livesCount) ? 'inf' : parseInt(data.settings.livesCount);
+                        setPersonalLives(startLives);
+                        setTeamLivesBlue(startLives);
+                        setTeamLivesRed(startLives);
+                    }
+                    if(data.capturePoints) {
+                        setCapturePoints(data.capturePoints);
+                    }
+                    
+                    setIsMatchStarted(true);
+                    setWinnerTeam(null);
+                    setIsDead(false);
+                    
+                    // Принудительно переключаем экран, даже если мы были в лобби
+                    setScreen('battle');
+                    playStartSound();
+                });
+                return () => unsubStart();
+            }, []);
+
+            // Очистка списка игроков при выходе
+            useEffect(() => {
+                const handlePlayerLeft = (e) => {
+                    setLobbyPlayers(prev => prev.filter(p => p.senderId !== e.detail));
+                };
+                window.addEventListener('player_left_event', handlePlayerLeft);
+                return () => window.removeEventListener('player_left_event', handlePlayerLeft);
+            }, []);
+
+            // Отправка Presence и очистка таймаутов
+            useEffect(() => {
+                if (!roomCode || (screen !== 'lobby' && screen !== 'battle')) return;
+                
+                const sendPresence = () => {
+                    api.sendEvent('presence', {
+                        ...latestPresenceRef.current,
+                        lastSeen: Date.now()
+                    });
+                };
+                
+                sendPresence();
+                const presenceInterval = setInterval(sendPresence, 3000);
+                
+                const cleanupInterval = setInterval(() => {
+                    setLobbyPlayers(prev => prev.filter(p => {
+                        if (p.senderId === mySenderId) return true;
+                        const lastSeen = Number(p.lastSeen) || 0;
+                        return (Date.now() - lastSeen) <= 20000;
+                    }));
+                }, 3000);
+
+                const handleBeforeUnload = () => {
+                    api.sendEvent('player_leave', { senderId: mySenderId });
+                };
+                window.addEventListener('beforeunload', handleBeforeUnload);
+
+                return () => {
+                    clearInterval(presenceInterval);
+                    clearInterval(cleanupInterval);
+                    window.removeEventListener('beforeunload', handleBeforeUnload);
+                    api.sendEvent('player_leave', { senderId: mySenderId });
+                };
+            }, [roomCode, screen]);
+
+            // ИСПРАВЛЕНИЕ 2: Глобальная подписка на все события
+            useEffect(() => {
+                const unsubPresence = api.subscribe('presence', (data) => {
+                    // Обновляем список игроков
+                    setLobbyPlayers(prev => {
+                        const others = prev.filter(p => p.senderId !== data.senderId);
+                        return [...others, { ...data, lastSeen: Date.now() }];
+                    });
+
+                    // ИСПРАВЛЕНИЕ БАГА: Если Хост начал бой, а мы всё еще в Лобби — форсируем переход
+                    if (data.isHost && data.matchStarted && screenRef.current === 'lobby') {
+                        console.log("Detected host started match via presence. Forcing transition.");
+                        
+                        // Применяем настройки из presence пакета
+                        if(data.settings) {
+                            setRadioFormat(data.settings.radioFormat || 'map');
+                            setGameMode(data.settings.gameMode || 'tdm');
+                            setLifeType(data.settings.lifeType || 'personal');
+                            setLivesCount(data.settings.livesCount || '3');
+                            
+                            const startLives = (data.settings.livesCount === 'inf' || !data.settings.livesCount) ? 'inf' : parseInt(data.settings.livesCount);
+                            setPersonalLives(startLives);
+                            setTeamLivesBlue(startLives);
+                            setTeamLivesRed(startLives);
+                        }
+                        if(data.capturePoints) {
+                            setCapturePoints(data.capturePoints);
+                        }
+
+                        setIsMatchStarted(true);
+                        setWinnerTeam(null);
+                        setIsDead(false);
+                        setScreen('battle');
+                        playStartSound();
+                    }
+                });
+                
+                const unsubLeave = api.subscribe('player_leave', (data) => {
+                    setLobbyPlayers(prev => prev.filter(p => p.senderId !== data.senderId));
+                });
+
+                const unsubSettings = api.subscribe('settings_update', (data) => {
+                    // Если бой уже идет, игнорируем обновления настроек лобби
+                    if (screenRef.current === 'battle') return;
+                    
+                    if (data.radioFormat) setRadioFormat(data.radioFormat);
+                    if (data.gameMode) setGameMode(data.gameMode);
+                    if (data.lifeType) setLifeType(data.lifeType);
+                    if (data.livesCount) setLivesCount(data.livesCount);
+                    if (data.capturePoints) setCapturePoints(data.capturePoints);
+                    if (data.openPoints !== undefined) {
+                        if (data.openPoints) {
+                            setPreviousScreen('lobby');
+                            setScreen('point_placement');
+                        } else {
+                            setScreen('lobby');
+                        }
+                    }
+                });
+                
+                const unsubMarkers = api.subscribe('sync_markers', (data) => {
+                    if (data.team !== teamRef.current) return;
+                    if (data.action === 'remove') {
+                        setMarkers(prev => prev.filter(m => m.id !== data.markerId));
+                    } else if (data.markers) {
+                        setMarkers(prev => {
+                            const merged = [...prev];
+                            data.markers.forEach(m => {
+                                if (!merged.find(existing => existing.id === m.id)) {
+                                    merged.push(m);
+                                }
+                            });
+                            return merged.filter(m => m.expiresAt > Date.now());
+                        });
+                    }
+                });
+
+                const unsubCasualty = api.subscribe('casualty', (data) => {
+                    const alertMsg = { time: new Date().toTimeString().slice(0, 5), callsign: 'СИСТЕМА', text: `ПОТЕРЯ БОЙЦА! Убит игрок: ${data.callsign}`, type: 'alert', timestamp: Date.now() };
+                    setLog(prev => [alertMsg, ...prev]);
+                    if (data.lifeType === 'personal' && data.callsign === callsign && data.newLives !== null) {
+                        setPersonalLives(data.newLives);
+                        setIsDead(true);
+                    }
+                });
+                const unsubTeamLife = api.subscribe('team_life_lost', (data) => {
+                    if (data.team === 'blue') {
+                        setTeamLivesBlue(prev => {
+                            if (prev === 'inf') return 'inf';
+                            const n = prev - 1;
+                            if (n === 0) setWinnerTeam('red');
+                            return n;
+                        });
+                    } else {
+                        setTeamLivesRed(prev => {
+                            if (prev === 'inf') return 'inf';
+                            const n = prev - 1;
+                            if (n === 0) setWinnerTeam('blue');
+                            return n;
+                        });
+                    }
+                });
+                const unsubSniper = api.subscribe('sniper_kill', (data) => {
+                    const alertMsg = { time: new Date().toTimeString().slice(0, 5), callsign: 'СНАЙПЕР', text: `Внимание! Снайпер ${data.sniper} тихо устранил цель: ${data.target}!`, type: 'alert', timestamp: Date.now() };
+                    setLog(prev => [alertMsg, ...prev]);
+                    if (data.target === callsign) { playDeathSound(); setIsDead(true); }
+                    if (data.sniper === callsign) setSniperCooldown(30);
+                });
+                const unsubJam = api.subscribe('jamming', (state) => setJamming(state));
+                
+                return () => { 
+                    unsubPresence(); 
+                    unsubLeave(); 
+                    unsubSettings(); 
+                    unsubMarkers();
+                    unsubCasualty(); 
+                    unsubTeamLife(); 
+                    unsubSniper(); 
+                    unsubJam(); 
+                };
+            }, [callsign, screen, isMatchStarted]);
+
+            useEffect(() => {
+                if (radioFormat === 'no_map' && role === 'scout') {
+                    setRole('fighter');
+                }
+            }, [radioFormat, role]);
+
+            // ... (остальные useEffects без изменений) ...
+            
+            useEffect(() => {
+                let interval;
+                if (jamState === 'active') {
+                    interval = setInterval(() => setJamTimeLeft(prev => { if (prev <= 1) { setJamState('cooldown'); return 240; } return prev - 1; }), 1000);
+                    api.sendEvent('jamming', { active: true, mode: 'all', encKey, team });
+                } else if (jamState === 'cooldown') {
+                    interval = setInterval(() => setJamTimeLeft(prev => { if (prev <= 1) { setJamState('idle'); return 240; } return prev - 1; }), 1000);
+                    api.sendEvent('jamming', { active: false, mode: null, encKey, team });
+                } else {
+                    api.sendEvent('jamming', { active: false, mode: null, encKey, team });
+                }
+                return () => { if (interval) clearInterval(interval); };
+            }, [jamState, encKey, team]);
+
+            useEffect(() => {
+                let interval;
+                if (scanState === 'active') {
+                    interval = setInterval(() => setScanTimeLeft(prev => { if (prev <= 1) { setScanState('cooldown'); return 180; } return prev - 1; }), 1000);
+                } else if (scanState === 'cooldown') {
+                    interval = setInterval(() => setScanTimeLeft(prev => { if (prev <= 1) { setScanState('idle'); return 240; } return prev - 1; }), 1000);
+                }
+                return () => { if (interval) clearInterval(interval); };
+            }, [scanState]);
+
+            useEffect(() => {
+                if (sniperCooldown <= 0) return;
+                const interval = setInterval(() => setSniperCooldown(c => c <= 1 ? 0 : c - 1), 1000);
+                return () => clearInterval(interval);
+            }, [sniperCooldown]);
+
+            const handleCreateLobby = (cs) => {
+                if (!cs) return;
+                setCallsign(cs);
+                const newCode = Math.floor(1000 + Math.random() * 9000).toString();
+                setRoomCode(newCode);
+                setIsHost(true);
+                setScreen('lobby');
+                playClick();
+            };
+
+            const handleJoinLobby = (cs, code) => {
+                if (!cs) return;
+                setCallsign(cs);
+                setRoomCode(code);
+                setIsHost(false);
+                setScreen('lobby');
+                playClick();
+            };
+
+            const updateSettings = (key, value) => {
+                const newSettings = { [key]: value };
+                if (key === 'radioFormat') setRadioFormat(value);
+                if (key === 'gameMode') setGameMode(value);
+                if (key === 'lifeType') setLifeType(value);
+                if (key === 'livesCount') setLivesCount(value);
+                if (key === 'openPoints') {
+                    if (value) {
+                        setPreviousScreen('lobby');
+                        setScreen('point_placement');
+                    } else {
+                        setScreen('lobby');
+                    }
+                    return;
+                }
+                api.sendEvent('settings_update', { ...newSettings, capturePoints });
+            };
+
+            const startMatch = () => {
+                setIsMatchStarted(true);
+                matchStartedRef.current = true;
+                
+                const settings = { radioFormat, gameMode, lifeType, livesCount };
+                // Отправляем сигнал старта
+                api.sendEvent('match_start', { settings, capturePoints });
+                
+                // Локально применяем настройки
+                const startLives = livesCount === 'inf' ? 'inf' : parseInt(livesCount);
+                setPersonalLives(startLives);
+                setTeamLivesBlue(startLives);
+                setTeamLivesRed(startLives);
+                setWinnerTeam(null);
+                setIsDead(false);
+                setScreen('battle');
+                playStartSound();
+            };
+
+            const handleDeath = useCallback((deadCallsign, deadTeam) => {
+                playDeathSound();
+                if (lifeType === 'personal') {
+                    const newLives = personalLives === 'inf' ? 'inf' : personalLives - 1;
+                    if (deadCallsign === callsign) {
+                        setPersonalLives(newLives);
+                        setIsDead(true);
+                    }
+                    api.sendEvent('casualty', { callsign: deadCallsign, team: deadTeam, lifeType: 'personal', newLives: deadCallsign === callsign ? newLives : null });
+                } else {
+                    api.sendEvent('team_life_lost', { team: deadTeam });
+                    if (deadCallsign === callsign) setIsDead(true);
+                }
+            }, [callsign, lifeType, personalLives]);
+
+            const handleSniperKill = useCallback((sniperName, targetName, sniperTeam) => {
+                api.sendEvent('sniper_kill', { sniper: sniperName, target: targetName, team: sniperTeam });
+            }, []);
+
+            const openClassSelection = () => {
+                setPreviousScreen(screen);
+                setScreen('class_selection');
+                playClick();
+            };
+
+            const allTabs = [
+                { id: 'radio', label: 'РАЦИЯ', icon: '📻', allowed: ['fighter', 'scout', 'sniper', 'radio'] },
+                { id: 'map', label: 'КАРТА', icon: '🗺️', allowed: ['fighter', 'scout', 'sniper', 'radio'] },
+                { id: 'scout_spot', label: 'БИНОКЛЬ', icon: '🔭', allowed: ['scout'] },
+                { id: 'sniper_scope', label: 'ПРИЦЕЛ', icon: '🎯', allowed: ['sniper'] },
+                { id: 'jamming', label: 'РЭБ / СКАН', icon: '📡', allowed: ['radio'] },
+                { id: 'arty', label: 'АРТА', icon: '💥', allowed: ['radio'] }
+            ];
+            
+            const visibleTabs = allTabs.filter(t => {
+                if (t.id === 'map' && radioFormat === 'no_map') return false;
+                return t.allowed.includes(role);
+            });
+            
+            useEffect(() => { if (!visibleTabs.find(t => t.id === tab)) setTab('radio'); }, [role, tab, visibleTabs, radioFormat]);
+
+            // Рендер логики (без изменений)
+            if (screen === 'login') {
+                return <LoginScreen callsign={callsign} setCallsign={setCallsign} onJoin={handleJoinLobby} onCreate={handleCreateLobby} />;
+            }
+            // ... остальной рендер ...
+            
+             return (
+                <div className="h-full w-full flex flex-col bg-hull text-tactical font-mono">
+                    <StatusBar 
+                        gps={gps} mockGps={mockGps} setMockGps={setMockGps}
+                        callsign={callsign} role={role} roles={ROLES_DATA} 
+                        encKey={encKey} setEncKey={setEncKey} 
+                        team={team} gameMode={gameMode} 
+                        onOpenLobby={() => setScreen('lobby')} 
+                        onOpenClasses={openClassSelection} 
+                        lifeType={lifeType} personalLives={personalLives} teamLivesBlue={teamLivesBlue} teamLivesRed={teamLivesRed} 
+                    />
+                    <main className="flex-1 overflow-hidden relative">
+                        {tab === 'radio' && <RadioTab gps={gps} mockGps={mockGps} jamming={jamming} concussed={concussed} callsign={callsign} isDead={isDead} onDie={handleDeath} externalLog={log} role={role} encKey={encKey} team={team} />}
+                        {tab === 'map' && <MapTab tab={tab} role={role} gps={gps} mockGps={mockGps} encKey={encKey} callsign={callsign} team={team} gameMode={gameMode} capturePoints={capturePoints} markers={markers} setMarkers={setMarkers} />}
+                        {tab === 'scout_spot' && <ScoutSpotTab gps={gps} mockGps={mockGps} callsign={callsign} encKey={encKey} team={team} />}
+                        {tab === 'sniper_scope' && <SniperScopeTab callsign={callsign} encKey={encKey} onSniperKill={handleSniperKill} sniperCooldown={sniperCooldown} team={team} />}
+                        {tab === 'jamming' && <JammingTab jamState={jamState} setJamState={setJamState} jamTimeLeft={jamTimeLeft} scanState={scanState} setScanState={setScanState} scanTimeLeft={scanTimeLeft} />}
+                        {tab === 'arty' && <ArtilleryTab gps={gps} mockGps={mockGps} setConcussed={setConcussed} team={team} />}
+                    </main>
+                    <nav className="flex border-t-2 border-khaki bg-hull-light shrink-0 overflow-x-auto">
+                        {visibleTabs.map((t) => (
+                            <button key={t.id} onClick={() => { playClick(); setTab(t.id); }} className={`flex-1 min-w-[60px] py-3 flex flex-col items-center gap-1 text-[10px] tracking-widest transition ${tab === t.id ? 'text-amber bg-black/40 shadow-[inset_0_2px_0_#ff8a1e]' : 'text-tactical/60'}`}>
+                                <span className="text-xl">{t.icon}</span>{t.label}
+                            </button>
+                        ))}
+                    </nav>
+                </div>
+            );
+        }
             // ИСПРАВЛЕНИЕ 1: добавлен isMatchStarted в зависимости, чтобы presence обновлялся при старте боя
             const latestPresenceRef = useRef({});
             useEffect(() => {
