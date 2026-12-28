@@ -1473,6 +1473,7 @@
             const encKeyRef = useRef(encKey);
             encKeyRef.current = encKey;
 
+            // ИСПРАВЛЕНИЕ 1: добавлен isMatchStarted в зависимости, чтобы presence обновлялся при старте боя
             const latestPresenceRef = useRef({});
             useEffect(() => {
                 latestPresenceRef.current = {
@@ -1485,7 +1486,7 @@
                     settings: { radioFormat, gameMode, lifeType, livesCount },
                     capturePoints
                 };
-            }, [callsign, team, role, isHost, radioFormat, gameMode, lifeType, livesCount, capturePoints]);
+            }, [callsign, team, role, isHost, radioFormat, gameMode, lifeType, livesCount, capturePoints, isMatchStarted]);
 
             useEffect(() => {
                 if (roomCode) {
@@ -1556,11 +1557,31 @@
             }, [roomCode, screen]);
 
             useEffect(() => {
+                // ИСПРАВЛЕНИЕ 2: обработка matchStarted из presence — если Хост начал бой,
+                // все игроки в лобби автоматически переходят на экран боя
                 const unsubPresence = api.subscribe('presence', (data) => {
                     setLobbyPlayers(prev => {
                         const others = prev.filter(p => p.senderId !== data.senderId);
                         return [...others, { ...data, lastSeen: Date.now() }];
                     });
+                    
+                    // Если это Хост и он начал бой — переключаем экран
+                    if (data.isHost && data.matchStarted && screenRef.current === 'lobby') {
+                        setIsMatchStarted(true);
+                        setRadioFormat(data.settings?.radioFormat || 'map');
+                        setGameMode(data.settings?.gameMode || 'tdm');
+                        setLifeType(data.settings?.lifeType || 'personal');
+                        setLivesCount(data.settings?.livesCount || '3');
+                        setCapturePoints(data.capturePoints || []);
+                        const startLives = (data.settings?.livesCount === 'inf' || !data.settings?.livesCount) ? 'inf' : parseInt(data.settings.livesCount);
+                        setPersonalLives(startLives);
+                        setTeamLivesBlue(startLives);
+                        setTeamLivesRed(startLives);
+                        setWinnerTeam(null);
+                        setIsDead(false);
+                        setScreen('battle');
+                        playStartSound();
+                    }
                 });
                 
                 const unsubLeave = api.subscribe('player_leave', (data) => {
