@@ -142,7 +142,9 @@
                     mqttClient.unsubscribe(this.currentTopic);
                 }
                 this.currentTopic = newTopic;
-                mqttClient.subscribe(this.currentTopic, { qos: 1 });
+                if (api.isConnected) {
+                    mqttClient.subscribe(this.currentTopic, { qos: 1 });
+                }
             },
 
             init() {
@@ -160,6 +162,10 @@
                 
                 mqttClient.on('connect', () => {
                     api.isConnected = true;
+                    // Переподписка на топик при подключении (важно для мобильных)
+                    if (api.currentTopic) {
+                        mqttClient.subscribe(api.currentTopic, { qos: 1 });
+                    }
                     window.dispatchEvent(new Event('mqtt-status-change'));
                 });
                 
@@ -204,7 +210,6 @@
                 });
             },
 
-            // ИСПРАВЛЕНИЕ: поддержка QoS и retain для надёжной доставки на мобильных
             sendEvent(type, data, options = {}) {
                 if (mqttClient && api.isConnected && this.currentTopic) {
                     const payload = JSON.stringify({ senderId: mySenderId, type, data });
@@ -213,7 +218,9 @@
                         retain: options.retain || false
                     };
                     mqttClient.publish(this.currentTopic, payload, opts);
+                    return true;
                 }
+                return false;
             },
 
             subscribe(type, cb) {
@@ -1478,19 +1485,18 @@
             const encKeyRef = useRef(encKey);
             encKeyRef.current = encKey;
 
+            // ИСПРАВЛЕНИЕ: ref обновляется прямо в render, а не через useEffect
             const latestPresenceRef = useRef({});
-            useEffect(() => {
-                latestPresenceRef.current = {
-                    senderId: mySenderId,
-                    callsign,
-                    team,
-                    role,
-                    isHost,
-                    matchStarted: matchStartedRef.current,
-                    settings: { radioFormat, gameMode, lifeType, livesCount },
-                    capturePoints
-                };
-            }, [callsign, team, role, isHost, radioFormat, gameMode, lifeType, livesCount, capturePoints, isMatchStarted]);
+            latestPresenceRef.current = {
+                senderId: mySenderId,
+                callsign,
+                team,
+                role,
+                isHost,
+                matchStarted: matchStartedRef.current,
+                settings: { radioFormat, gameMode, lifeType, livesCount },
+                capturePoints
+            };
 
             useEffect(() => {
                 if (roomCode) {
@@ -1534,19 +1540,27 @@
                 return () => window.removeEventListener('player_left_event', handlePlayerLeft);
             }, []);
 
-            // ИСПРАВЛЕНИЕ: presence отправляется и на экране battle тоже
+            // ИСПРАВЛЕНИЕ: presence отправляется только при подключённом MQTT
+            // и автоматически переотправляется при подключении
             useEffect(() => {
                 if (!roomCode) return;
                 
                 const sendPresence = () => {
+                    if (!api.isConnected) return;
                     api.sendEvent('presence', {
                         ...latestPresenceRef.current,
                         lastSeen: Date.now()
-                    }, { qos: 1 }); // QoS 1 для гарантированной доставки
+                    }, { qos: 1 });
                 };
                 
+                // Отправка при изменении статуса подключения
+                const handleStatusChange = () => {
+                    if (api.isConnected) sendPresence();
+                };
+                window.addEventListener('mqtt-status-change', handleStatusChange);
+                
                 sendPresence();
-                const presenceInterval = setInterval(sendPresence, 2000); // Уменьшили интервал для мобильных
+                const presenceInterval = setInterval(sendPresence, 2000);
 
                 const cleanupInterval = setInterval(() => {
                     setLobbyPlayers(prev => prev.filter(p => {
@@ -1564,6 +1578,7 @@
                 return () => {
                     clearInterval(presenceInterval);
                     clearInterval(cleanupInterval);
+                    window.removeEventListener('mqtt-status-change', handleStatusChange);
                     window.removeEventListener('beforeunload', handleBeforeUnload);
                     api.sendEvent('player_leave', { senderId: mySenderId });
                 };
@@ -1576,7 +1591,6 @@
                         return [...others, { ...data, lastSeen: Date.now() }];
                     });
                     
-                    // Если это Хост и он начал бой — переключаем экран
                     if (data.isHost && data.matchStarted && screenRef.current !== 'battle') {
                         console.log("Detected host started match via presence. Forcing transition.");
                         setIsMatchStarted(true);
@@ -1758,12 +1772,10 @@
                 api.sendEvent('settings_update', { ...newSettings, capturePoints });
             };
 
-            // ИСПРАВЛЕНИЕ: надёжный запуск боя с мобильного
             const startMatch = () => {
                 setIsMatchStarted(true);
                 matchStartedRef.current = true;
                 
-                // СИНХРОННО обновляем latestPresenceRef
                 latestPresenceRef.current = {
                     ...latestPresenceRef.current,
                     matchStarted: true
@@ -1771,21 +1783,18 @@
                 
                 const settings = { radioFormat, gameMode, lifeType, livesCount };
                 
-                // ИСПРАВЛЕНИЕ: отправляем match_start с QoS 1 и retain=true
-                // retain=true гарантирует, что брокер сохранит сообщение и отправит его всем, кто подпишется позже
-                api.sendEvent('match_start', { settings, capturePoints }, { qos: 1, retain: true });
+                api.sendEvent('match_start', { settings, capturePoints }, { qos: 1 });
+                setTimeout(() => api.sendEvent('match_start', { settings, capturePoints }, { qos: 1 }), 500);
+                setTimeout(() => api.sendEvent('match_start', { settings, capturePoints }, { qos: 1 }), 1000);
+                setTimeout(() => api.sendEvent('match_start', { settings, capturePoints }, { qos: 1 }), 2000);
+                setTimeout(() => api.sendEvent('match_start', { settings, capturePoints }, { qos: 1 }), 4000);
                 
-                // Повторные отправки для надёжности на мобильных
-                setTimeout(() => api.sendEvent('match_start', { settings, capturePoints }, { qos: 1, retain: true }), 500);
-                setTimeout(() => api.sendEvent('match_start', { settings, capturePoints }, { qos: 1, retain: true }), 1000);
-                setTimeout(() => api.sendEvent('match_start', { settings, capturePoints }, { qos: 1, retain: true }), 2000);
-                setTimeout(() => api.sendEvent('match_start', { settings, capturePoints }, { qos: 1, retain: true }), 4000);
-                
-                // Немедленно отправляем presence с matchStarted: true
-                api.sendEvent('presence', {
-                    ...latestPresenceRef.current,
-                    lastSeen: Date.now()
-                }, { qos: 1 });
+                if (api.isConnected) {
+                    api.sendEvent('presence', {
+                        ...latestPresenceRef.current,
+                        lastSeen: Date.now()
+                    }, { qos: 1 });
+                }
                 
                 const startLives = livesCount === 'inf' ? 'inf' : parseInt(livesCount);
                 setPersonalLives(startLives);
@@ -1838,7 +1847,6 @@
             
             useEffect(() => { if (!visibleTabs.find(t => t.id === tab)) setTab('radio'); }, [role, tab, visibleTabs, radioFormat]);
 
-            // ИСПРАВЛЕНИЕ: проверка при каждом рендере - если бой начался, но мы всё ещё в лобби, переходим
             useEffect(() => {
                 if (isMatchStarted && screen === 'lobby') {
                     setScreen('battle');
