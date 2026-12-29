@@ -140,9 +140,13 @@
                 if (!mqttClient) return;
                 if (this.currentTopic) {
                     mqttClient.unsubscribe(this.currentTopic);
+                    mqttClient.unsubscribe(this.currentTopic + '/state');
                 }
                 this.currentTopic = newTopic;
-                mqttClient.subscribe(this.currentTopic);
+                if (api.isConnected) {
+                    mqttClient.subscribe(this.currentTopic, { qos: 1 });
+                    mqttClient.subscribe(this.currentTopic + '/state', { qos: 1 });
+                }
             },
 
             init() {
@@ -160,6 +164,10 @@
                 
                 mqttClient.on('connect', () => {
                     api.isConnected = true;
+                    if (api.currentTopic) {
+                        mqttClient.subscribe(api.currentTopic, { qos: 1 });
+                        mqttClient.subscribe(api.currentTopic + '/state', { qos: 1 });
+                    }
                     window.dispatchEvent(new Event('mqtt-status-change'));
                 });
                 
@@ -185,9 +193,11 @@
                         return;
                     }
 
-                    if (topic === this.currentTopic) {
+                    if (topic === this.currentTopic || topic === this.currentTopic + '/state') {
                         try {
-                            const payload = JSON.parse(message.toString());
+                            const msgStr = message.toString();
+                            if (!msgStr) return;
+                            const payload = JSON.parse(msgStr);
                             if (payload.senderId === mySenderId) return;
                             
                             const eventData = payload.data || payload;
@@ -204,11 +214,34 @@
                 });
             },
 
-            sendEvent(type, data) {
+            sendEvent(type, data, options = {}) {
                 if (mqttClient && api.isConnected && this.currentTopic) {
                     const payload = JSON.stringify({ senderId: mySenderId, type, data });
-                    mqttClient.publish(this.currentTopic, payload);
+                    const opts = {
+                        qos: options.qos || 0,
+                        retain: options.retain || false
+                    };
+                    mqttClient.publish(this.currentTopic, payload, opts);
+                    return true;
                 }
+                return false;
+            },
+
+            sendState(type, data) {
+                if (mqttClient && api.isConnected && this.currentTopic) {
+                    const payload = JSON.stringify({ senderId: mySenderId, type, data });
+                    mqttClient.publish(this.currentTopic + '/state', payload, { qos: 1, retain: true });
+                    return true;
+                }
+                return false;
+            },
+
+            clearState() {
+                if (mqttClient && api.isConnected && this.currentTopic) {
+                    mqttClient.publish(this.currentTopic + '/state', '', { qos: 1, retain: true });
+                    return true;
+                }
+                return false;
             },
 
             subscribe(type, cb) {
@@ -1474,18 +1507,16 @@
             encKeyRef.current = encKey;
 
             const latestPresenceRef = useRef({});
-            useEffect(() => {
-                latestPresenceRef.current = {
-                    senderId: mySenderId,
-                    callsign,
-                    team,
-                    role,
-                    isHost,
-                    matchStarted: matchStartedRef.current,
-                    settings: { radioFormat, gameMode, lifeType, livesCount },
-                    capturePoints
-                };
-            }, [callsign, team, role, isHost, radioFormat, gameMode, lifeType, livesCount, capturePoints, isMatchStarted]);
+            latestPresenceRef.current = {
+                senderId: mySenderId,
+                callsign,
+                team,
+                role,
+                isHost,
+                matchStarted: matchStartedRef.current,
+                settings: { radioFormat, gameMode, lifeType, livesCount },
+                capturePoints
+            };
 
             useEffect(() => {
                 if (roomCode) {
@@ -1495,7 +1526,8 @@
 
             useEffect(() => {
                 const unsubStart = api.subscribe('match_start', (data) => {
-                    console.log("Received match_start", data);
+                    if (screenRef.current === 'battle') return;
+                    
                     setIsMatchStarted(true);
                     if(data.settings) {
                         setRadioFormat(data.settings.radioFormat || 'map');
@@ -1528,18 +1560,19 @@
             }, []);
 
             useEffect(() => {
-                if (!roomCode || (screen !== 'lobby' && screen !== 'battle')) return;
+                if (!roomCode || screen === 'login') return;
                 
                 const sendPresence = () => {
+                    if (!api.isConnected) return;
                     api.sendEvent('presence', {
                         ...latestPresenceRef.current,
                         lastSeen: Date.now()
-                    });
+                    }, { qos: 1 });
                 };
                 
                 sendPresence();
-                const presenceInterval = setInterval(sendPresence, 3000);
-                
+                const presenceInterval = setInterval(sendPresence, 2000);
+
                 const cleanupInterval = setInterval(() => {
                     setLobbyPlayers(prev => prev.filter(p => {
                         if (p.senderId === mySenderId) return true;
@@ -1568,9 +1601,7 @@
                         return [...others, { ...data, lastSeen: Date.now() }];
                     });
                     
-                    // Если это Хост и он начал бой — переключаем экран
-                    if (data.isHost && data.matchStarted && screenRef.current === 'lobby') {
-                        console.log("Detected host started match via presence. Forcing transition.");
+                    if (data.isHost && data.matchStarted && screenRef.current !== 'battle') {
                         setIsMatchStarted(true);
                         if(data.settings) {
                             setRadioFormat(data.settings.radioFormat || 'map');
@@ -1754,18 +1785,26 @@
                 setIsMatchStarted(true);
                 matchStartedRef.current = true;
                 
-                // СИНХРОННО обновляем latestPresenceRef
                 latestPresenceRef.current = {
                     ...latestPresenceRef.current,
                     matchStarted: true
                 };
                 
                 const settings = { radioFormat, gameMode, lifeType, livesCount };
+                const matchData = { settings, capturePoints, matchStarted: true };
                 
-                // Отправляем match_start несколько раз для надёжности
-                api.sendEvent('match_start', { settings, capturePoints });
-                setTimeout(() => api.sendEvent('match_start', { settings, capturePoints }), 1000);
-                setTimeout(() => api.sendEvent('match_start', { settings, capturePoints }), 2000);
+                api.sendEvent('match_start', matchData, { qos: 1 });
+                api.sendState('match_start', matchData);
+                
+                setTimeout(() => api.sendEvent('match_start', matchData, { qos: 1 }), 1000);
+                setTimeout(() => api.sendState('match_start', matchData), 1500);
+                
+                if (api.isConnected) {
+                    api.sendEvent('presence', {
+                        ...latestPresenceRef.current,
+                        lastSeen: Date.now()
+                    }, { qos: 1 });
+                }
                 
                 const startLives = livesCount === 'inf' ? 'inf' : parseInt(livesCount);
                 setPersonalLives(startLives);
@@ -1775,6 +1814,27 @@
                 setIsDead(false);
                 setScreen('battle');
                 playStartSound();
+            };
+
+            const returnToLobby = () => {
+                setIsMatchStarted(false);
+                matchStartedRef.current = false;
+                
+                latestPresenceRef.current = {
+                    ...latestPresenceRef.current,
+                    matchStarted: false
+                };
+                
+                api.clearState();
+                
+                if (api.isConnected) {
+                    api.sendEvent('presence', {
+                        ...latestPresenceRef.current,
+                        lastSeen: Date.now()
+                    }, { qos: 1 });
+                }
+                
+                setScreen('lobby');
             };
 
             const handleDeath = useCallback((deadCallsign, deadTeam) => {
@@ -1800,6 +1860,14 @@
                 setPreviousScreen(screen);
                 setScreen('class_selection');
                 playClick();
+            };
+
+            const handleOpenLobby = () => {
+                if (isHost && screen === 'battle') {
+                    returnToLobby();
+                } else {
+                    setScreen('lobby');
+                }
             };
 
             const allTabs = [
@@ -1873,7 +1941,7 @@
                         callsign={callsign} role={role} roles={ROLES_DATA} 
                         encKey={encKey} setEncKey={setEncKey} 
                         team={team} gameMode={gameMode} 
-                        onOpenLobby={() => setScreen('lobby')} 
+                        onOpenLobby={handleOpenLobby}
                         onOpenClasses={openClassSelection} 
                         lifeType={lifeType} personalLives={personalLives} teamLivesBlue={teamLivesBlue} teamLivesRed={teamLivesRed} 
                     />
