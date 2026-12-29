@@ -140,13 +140,9 @@
                 if (!mqttClient) return;
                 if (this.currentTopic) {
                     mqttClient.unsubscribe(this.currentTopic);
-                    mqttClient.unsubscribe(this.currentTopic + '/state');
                 }
                 this.currentTopic = newTopic;
-                if (api.isConnected) {
-                    mqttClient.subscribe(this.currentTopic, { qos: 1 });
-                    mqttClient.subscribe(this.currentTopic + '/state', { qos: 1 });
-                }
+                mqttClient.subscribe(this.currentTopic);
             },
 
             init() {
@@ -164,10 +160,6 @@
                 
                 mqttClient.on('connect', () => {
                     api.isConnected = true;
-                    if (api.currentTopic) {
-                        mqttClient.subscribe(api.currentTopic, { qos: 1 });
-                        mqttClient.subscribe(api.currentTopic + '/state', { qos: 1 });
-                    }
                     window.dispatchEvent(new Event('mqtt-status-change'));
                 });
                 
@@ -193,11 +185,9 @@
                         return;
                     }
 
-                    if (topic === this.currentTopic || topic === this.currentTopic + '/state') {
+                    if (topic === this.currentTopic) {
                         try {
-                            const msgStr = message.toString();
-                            if (!msgStr) return;
-                            const payload = JSON.parse(msgStr);
+                            const payload = JSON.parse(message.toString());
                             if (payload.senderId === mySenderId) return;
                             
                             const eventData = payload.data || payload;
@@ -214,34 +204,11 @@
                 });
             },
 
-            sendEvent(type, data, options = {}) {
+            sendEvent(type, data) {
                 if (mqttClient && api.isConnected && this.currentTopic) {
                     const payload = JSON.stringify({ senderId: mySenderId, type, data });
-                    const opts = {
-                        qos: options.qos || 0,
-                        retain: options.retain || false
-                    };
-                    mqttClient.publish(this.currentTopic, payload, opts);
-                    return true;
+                    mqttClient.publish(this.currentTopic, payload);
                 }
-                return false;
-            },
-
-            sendState(type, data) {
-                if (mqttClient && api.isConnected && this.currentTopic) {
-                    const payload = JSON.stringify({ senderId: mySenderId, type, data });
-                    mqttClient.publish(this.currentTopic + '/state', payload, { qos: 1, retain: true });
-                    return true;
-                }
-                return false;
-            },
-
-            clearState() {
-                if (mqttClient && api.isConnected && this.currentTopic) {
-                    mqttClient.publish(this.currentTopic + '/state', '', { qos: 1, retain: true });
-                    return true;
-                }
-                return false;
             },
 
             subscribe(type, cb) {
@@ -1507,16 +1474,18 @@
             encKeyRef.current = encKey;
 
             const latestPresenceRef = useRef({});
-            latestPresenceRef.current = {
-                senderId: mySenderId,
-                callsign,
-                team,
-                role,
-                isHost,
-                matchStarted: matchStartedRef.current,
-                settings: { radioFormat, gameMode, lifeType, livesCount },
-                capturePoints
-            };
+            useEffect(() => {
+                latestPresenceRef.current = {
+                    senderId: mySenderId,
+                    callsign,
+                    team,
+                    role,
+                    isHost,
+                    matchStarted: matchStartedRef.current,
+                    settings: { radioFormat, gameMode, lifeType, livesCount },
+                    capturePoints
+                };
+            }, [callsign, team, role, isHost, radioFormat, gameMode, lifeType, livesCount, capturePoints]);
 
             useEffect(() => {
                 if (roomCode) {
@@ -1526,23 +1495,16 @@
 
             useEffect(() => {
                 const unsubStart = api.subscribe('match_start', (data) => {
-                    if (screenRef.current === 'battle') return;
-                    
                     setIsMatchStarted(true);
-                    if(data.settings) {
-                        setRadioFormat(data.settings.radioFormat || 'map');
-                        setGameMode(data.settings.gameMode || 'tdm');
-                        setLifeType(data.settings.lifeType || 'personal');
-                        setLivesCount(data.settings.livesCount || '3');
-                        
-                        const startLives = (data.settings.livesCount === 'inf' || !data.settings.livesCount) ? 'inf' : parseInt(data.settings.livesCount);
-                        setPersonalLives(startLives);
-                        setTeamLivesBlue(startLives);
-                        setTeamLivesRed(startLives);
-                    }
-                    if(data.capturePoints) {
-                        setCapturePoints(data.capturePoints);
-                    }
+                    setRadioFormat(data.settings?.radioFormat || 'map');
+                    setGameMode(data.settings?.gameMode || 'tdm');
+                    setLifeType(data.settings?.lifeType || 'personal');
+                    setLivesCount(data.settings?.livesCount || '3');
+                    setCapturePoints(data.capturePoints || []);
+                    const startLives = (data.settings?.livesCount === 'inf' || !data.settings?.livesCount) ? 'inf' : parseInt(data.settings.livesCount);
+                    setPersonalLives(startLives);
+                    setTeamLivesBlue(startLives);
+                    setTeamLivesRed(startLives);
                     setWinnerTeam(null);
                     setIsDead(false);
                     setScreen('battle');
@@ -1560,19 +1522,18 @@
             }, []);
 
             useEffect(() => {
-                if (!roomCode || screen === 'login') return;
+                if (!roomCode || (screen !== 'lobby' && screen !== 'battle')) return;
                 
                 const sendPresence = () => {
-                    if (!api.isConnected) return;
                     api.sendEvent('presence', {
                         ...latestPresenceRef.current,
                         lastSeen: Date.now()
-                    }, { qos: 1 });
+                    });
                 };
                 
                 sendPresence();
-                const presenceInterval = setInterval(sendPresence, 2000);
-
+                const presenceInterval = setInterval(sendPresence, 3000);
+                
                 const cleanupInterval = setInterval(() => {
                     setLobbyPlayers(prev => prev.filter(p => {
                         if (p.senderId === mySenderId) return true;
@@ -1600,28 +1561,6 @@
                         const others = prev.filter(p => p.senderId !== data.senderId);
                         return [...others, { ...data, lastSeen: Date.now() }];
                     });
-                    
-                    if (data.isHost && data.matchStarted && screenRef.current !== 'battle') {
-                        setIsMatchStarted(true);
-                        if(data.settings) {
-                            setRadioFormat(data.settings.radioFormat || 'map');
-                            setGameMode(data.settings.gameMode || 'tdm');
-                            setLifeType(data.settings.lifeType || 'personal');
-                            setLivesCount(data.settings.livesCount || '3');
-                            
-                            const startLives = (data.settings.livesCount === 'inf' || !data.settings.livesCount) ? 'inf' : parseInt(data.settings.livesCount);
-                            setPersonalLives(startLives);
-                            setTeamLivesBlue(startLives);
-                            setTeamLivesRed(startLives);
-                        }
-                        if(data.capturePoints) {
-                            setCapturePoints(data.capturePoints);
-                        }
-                        setWinnerTeam(null);
-                        setIsDead(false);
-                        setScreen('battle');
-                        playStartSound();
-                    }
                 });
                 
                 const unsubLeave = api.subscribe('player_leave', (data) => {
@@ -1629,8 +1568,6 @@
                 });
 
                 const unsubSettings = api.subscribe('settings_update', (data) => {
-                    if (screenRef.current === 'battle') return;
-                    
                     if (data.radioFormat) setRadioFormat(data.radioFormat);
                     if (data.gameMode) setGameMode(data.gameMode);
                     if (data.lifeType) setLifeType(data.lifeType);
@@ -1784,28 +1721,8 @@
             const startMatch = () => {
                 setIsMatchStarted(true);
                 matchStartedRef.current = true;
-                
-                latestPresenceRef.current = {
-                    ...latestPresenceRef.current,
-                    matchStarted: true
-                };
-                
                 const settings = { radioFormat, gameMode, lifeType, livesCount };
-                const matchData = { settings, capturePoints, matchStarted: true };
-                
-                api.sendEvent('match_start', matchData, { qos: 1 });
-                api.sendState('match_start', matchData);
-                
-                setTimeout(() => api.sendEvent('match_start', matchData, { qos: 1 }), 1000);
-                setTimeout(() => api.sendState('match_start', matchData), 1500);
-                
-                if (api.isConnected) {
-                    api.sendEvent('presence', {
-                        ...latestPresenceRef.current,
-                        lastSeen: Date.now()
-                    }, { qos: 1 });
-                }
-                
+                api.sendEvent('match_start', { settings, capturePoints });
                 const startLives = livesCount === 'inf' ? 'inf' : parseInt(livesCount);
                 setPersonalLives(startLives);
                 setTeamLivesBlue(startLives);
@@ -1814,27 +1731,6 @@
                 setIsDead(false);
                 setScreen('battle');
                 playStartSound();
-            };
-
-            const returnToLobby = () => {
-                setIsMatchStarted(false);
-                matchStartedRef.current = false;
-                
-                latestPresenceRef.current = {
-                    ...latestPresenceRef.current,
-                    matchStarted: false
-                };
-                
-                api.clearState();
-                
-                if (api.isConnected) {
-                    api.sendEvent('presence', {
-                        ...latestPresenceRef.current,
-                        lastSeen: Date.now()
-                    }, { qos: 1 });
-                }
-                
-                setScreen('lobby');
             };
 
             const handleDeath = useCallback((deadCallsign, deadTeam) => {
@@ -1860,14 +1756,6 @@
                 setPreviousScreen(screen);
                 setScreen('class_selection');
                 playClick();
-            };
-
-            const handleOpenLobby = () => {
-                if (isHost && screen === 'battle') {
-                    returnToLobby();
-                } else {
-                    setScreen('lobby');
-                }
             };
 
             const allTabs = [
@@ -1941,7 +1829,7 @@
                         callsign={callsign} role={role} roles={ROLES_DATA} 
                         encKey={encKey} setEncKey={setEncKey} 
                         team={team} gameMode={gameMode} 
-                        onOpenLobby={handleOpenLobby}
+                        onOpenLobby={() => setScreen('lobby')} 
                         onOpenClasses={openClassSelection} 
                         lifeType={lifeType} personalLives={personalLives} teamLivesBlue={teamLivesBlue} teamLivesRed={teamLivesRed} 
                     />
