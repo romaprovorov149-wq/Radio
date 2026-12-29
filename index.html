@@ -125,14 +125,22 @@
     <script type="text/babel">
         const { useState, useEffect, useRef, useCallback, useMemo } = React;
         
-        // ===== ИСПРАВЛЕНИЕ 3: Постоянный ID сессии для восстановления после перезагрузки =====
+        // ===== ИСПРАВЛЕНИЕ: Уникальный ID сессии для MQTT =====
+        // Используем sessionStorage вместо localStorage, чтобы каждая вкладка или устройство 
+        // имело свой уникальный senderId. Это предотвращает ситуацию, когда сообщения 
+        // от "другого" игрока игнорируются из-за совпадения ID (частая проблема при 
+        // тестировании на одном ПК или при синхронизации браузера между устройствами).
+        const getSessionId = () => {
+            let id = sessionStorage.getItem('tactical_session_id');
+            if (!id) {
+                id = 'sess_' + Math.random().toString(36).slice(2, 10) + '_' + Date.now();
+                sessionStorage.setItem('tactical_session_id', id);
+            }
+            return id;
+        };
+        const mySenderId = getSessionId();
+        
         const STORAGE_KEY = 'tactical_radio_state_v2';
-        let savedSenderId = localStorage.getItem('tactical_sender_id');
-        if (!savedSenderId) {
-            savedSenderId = Math.random().toString(36).slice(2);
-            localStorage.setItem('tactical_sender_id', savedSenderId);
-        }
-        const mySenderId = savedSenderId;
         const MQTT_BROKER = 'wss://broker.emqx.io:8084/mqtt';
         
         let mqttClient = null;
@@ -157,7 +165,7 @@
                     clientId: `tactical_${mySenderId}`,
                     reconnectPeriod: 2000,
                     connectTimeout: 10000,
-                    clean: false, // Важно для получения retained сообщений после переподключения
+                    clean: false,
                     will: {
                         topic: 'tactical_global_will',
                         payload: JSON.stringify({ type: 'player_leave', senderId: mySenderId }),
@@ -169,7 +177,6 @@
                 mqttClient.on('connect', () => {
                     api.isConnected = true;
                     window.dispatchEvent(new Event('mqtt-status-change'));
-                    // Переподписываемся на текущую тему после реконнекта
                     if (this.currentTopic) {
                         mqttClient.subscribe(this.currentTopic, { qos: 1 });
                     }
@@ -200,7 +207,8 @@
                     if (topic === this.currentTopic) {
                         try {
                             const payload = JSON.parse(message.toString());
-                            if (payload.senderId === mySenderId) return; // Игнорируем свои же сообщения
+                            // Игнорируем свои же сообщения, чтобы избежать бесконечных циклов
+                            if (payload.senderId === mySenderId) return;
                             
                             const eventData = payload.data || payload;
                             
@@ -216,7 +224,6 @@
                 });
             },
 
-            // ИСПРАВЛЕНИЕ 2: Добавлена поддержка options (retain, qos) для надёжной доставки
             sendEvent(type, data, options = {}) {
                 if (mqttClient && api.isConnected && this.currentTopic) {
                     const payload = JSON.stringify({ senderId: mySenderId, type, data });
@@ -661,7 +668,6 @@
             );
         }
 
-        // ИСПРАВЛЕНИЕ 3: Добавлен проп onLeave для кнопки выхода
         function LobbyScreen({ roomCode, isHost, players, settings, updateSettings, startMatch, callsign, team, setTeam, role, onOpenClasses, onLeave }) {
             const availableRoles = ROLES_DATA.filter(r => !(r.id === 'scout' && settings.radioFormat === 'no_map'));
             const lifeOptions = settings.lifeType === 'personal' ? ['1', '3', '5', 'inf'] : ['10', '20', '30', 'inf'];
@@ -1441,7 +1447,6 @@
         
         // ===== MAIN APP =====
         function App() {
-            // ИСПРАВЛЕНИЕ 3: Инициализация состояния из localStorage для сохранения сессии
             const loadSavedState = () => {
                 try {
                     const saved = localStorage.getItem(STORAGE_KEY);
@@ -1500,7 +1505,6 @@
             const encKeyRef = useRef(encKey);
             encKeyRef.current = encKey;
 
-            // ИСПРАВЛЕНИЕ 3: Сохранение состояния при любых изменениях
             useEffect(() => {
                 if (roomCode) {
                     const stateToSave = {
@@ -1534,7 +1538,6 @@
                 }
             }, [roomCode]);
 
-            // ИСПРАВЛЕНИЕ 1: Оптимистичное добавление себя в список при входе
             useEffect(() => {
                 if (roomCode && (screen === 'lobby' || screen === 'battle')) {
                     setLobbyPlayers(prev => {
@@ -1547,7 +1550,6 @@
                 }
             }, [roomCode, screen]);
 
-            // ИСПРАВЛЕНИЕ 2: Надёжная обработка начала матча (срабатывает даже после реконнекта благодаря retain)
             useEffect(() => {
                 const unsubStart = api.subscribe('match_start', (data) => {
                     setIsMatchStarted(true);
@@ -1577,7 +1579,6 @@
                 return () => window.removeEventListener('player_left_event', handlePlayerLeft);
             }, []);
 
-            // ИСПРАВЛЕНИЕ 1: Жёсткая очистка игроков, не выходивших на связь > 15 секунд + регулярный heartbeat
             useEffect(() => {
                 if (!roomCode || (screen !== 'lobby' && screen !== 'battle')) return;
                 
@@ -1588,15 +1589,15 @@
                     });
                 };
                 
-                sendPresence(); // Сразу отправляем при входе
-                const presenceInterval = setInterval(sendPresence, 2000); // Каждые 2 секунды
+                sendPresence();
+                const presenceInterval = setInterval(sendPresence, 2000);
                 
                 const cleanupInterval = setInterval(() => {
                     const now = Date.now();
                     setLobbyPlayers(prev => prev.filter(p => {
-                        if (p.senderId === mySenderId) return true; // Себя не удаляем
+                        if (p.senderId === mySenderId) return true;
                         const lastSeen = Number(p.lastSeen) || 0;
-                        return (now - lastSeen) <= 15000; // Удаляем, если не было связи > 15 сек
+                        return (now - lastSeen) <= 15000;
                     }));
                 }, 2000);
 
@@ -1742,7 +1743,8 @@
             const handleCreateLobby = (cs) => {
                 if (!cs) return;
                 setCallsign(cs);
-                const newCode = Math.floor(1000 + Math.random() * 9000).toString();
+                // ИСПРАВЛЕНИЕ: Гарантированно 4-значный код, включая ведущие нули (например, "0452")
+                const newCode = Math.floor(Math.random() * 10000).toString().padStart(4, '0');
                 setRoomCode(newCode);
                 setIsHost(true);
                 setScreen('lobby');
@@ -1752,13 +1754,12 @@
             const handleJoinLobby = (cs, code) => {
                 if (!cs) return;
                 setCallsign(cs);
-                setRoomCode(code);
+                setRoomCode(code.trim()); // ИСПРАВЛЕНИЕ: убираем случайные пробелы
                 setIsHost(false);
                 setScreen('lobby');
                 playClick();
             };
 
-            // ИСПРАВЛЕНИЕ 3: Функция корректного выхода из комнаты с очисткой localStorage
             const leaveRoom = () => {
                 playClick();
                 api.sendEvent('player_leave', { senderId: mySenderId });
@@ -1789,7 +1790,6 @@
                 api.sendEvent('settings_update', { ...newSettings, capturePoints });
             };
 
-            // ИСПРАВЛЕНИЕ 2: Отправка match_start с флагом retain: true для гарантированной доставки мобильным клиентам
             const startMatch = () => {
                 setIsMatchStarted(true);
                 matchStartedRef.current = true;
