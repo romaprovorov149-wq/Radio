@@ -142,9 +142,7 @@
                     mqttClient.unsubscribe(this.currentTopic);
                 }
                 this.currentTopic = newTopic;
-                if (api.isConnected) {
-                    mqttClient.subscribe(this.currentTopic, { qos: 1 });
-                }
+                mqttClient.subscribe(this.currentTopic);
             },
 
             init() {
@@ -162,10 +160,6 @@
                 
                 mqttClient.on('connect', () => {
                     api.isConnected = true;
-                    // Переподписка на топик при подключении (важно для мобильных)
-                    if (api.currentTopic) {
-                        mqttClient.subscribe(api.currentTopic, { qos: 1 });
-                    }
                     window.dispatchEvent(new Event('mqtt-status-change'));
                 });
                 
@@ -210,17 +204,11 @@
                 });
             },
 
-            sendEvent(type, data, options = {}) {
+            sendEvent(type, data) {
                 if (mqttClient && api.isConnected && this.currentTopic) {
                     const payload = JSON.stringify({ senderId: mySenderId, type, data });
-                    const opts = {
-                        qos: options.qos || 0,
-                        retain: options.retain || false
-                    };
-                    mqttClient.publish(this.currentTopic, payload, opts);
-                    return true;
+                    mqttClient.publish(this.currentTopic, payload);
                 }
-                return false;
             },
 
             subscribe(type, cb) {
@@ -1485,18 +1473,19 @@
             const encKeyRef = useRef(encKey);
             encKeyRef.current = encKey;
 
-            // ИСПРАВЛЕНИЕ: ref обновляется прямо в render, а не через useEffect
             const latestPresenceRef = useRef({});
-            latestPresenceRef.current = {
-                senderId: mySenderId,
-                callsign,
-                team,
-                role,
-                isHost,
-                matchStarted: matchStartedRef.current,
-                settings: { radioFormat, gameMode, lifeType, livesCount },
-                capturePoints
-            };
+            useEffect(() => {
+                latestPresenceRef.current = {
+                    senderId: mySenderId,
+                    callsign,
+                    team,
+                    role,
+                    isHost,
+                    matchStarted: matchStartedRef.current,
+                    settings: { radioFormat, gameMode, lifeType, livesCount },
+                    capturePoints
+                };
+            }, [callsign, team, role, isHost, radioFormat, gameMode, lifeType, livesCount, capturePoints, isMatchStarted]);
 
             useEffect(() => {
                 if (roomCode) {
@@ -1507,8 +1496,6 @@
             useEffect(() => {
                 const unsubStart = api.subscribe('match_start', (data) => {
                     console.log("Received match_start", data);
-                    if (screenRef.current === 'battle') return;
-                    
                     setIsMatchStarted(true);
                     if(data.settings) {
                         setRadioFormat(data.settings.radioFormat || 'map');
@@ -1540,28 +1527,19 @@
                 return () => window.removeEventListener('player_left_event', handlePlayerLeft);
             }, []);
 
-            // ИСПРАВЛЕНИЕ: presence отправляется только при подключённом MQTT
-            // и автоматически переотправляется при подключении
             useEffect(() => {
-                if (!roomCode) return;
+                if (!roomCode || (screen !== 'lobby' && screen !== 'battle')) return;
                 
                 const sendPresence = () => {
-                    if (!api.isConnected) return;
                     api.sendEvent('presence', {
                         ...latestPresenceRef.current,
                         lastSeen: Date.now()
-                    }, { qos: 1 });
+                    });
                 };
-                
-                // Отправка при изменении статуса подключения
-                const handleStatusChange = () => {
-                    if (api.isConnected) sendPresence();
-                };
-                window.addEventListener('mqtt-status-change', handleStatusChange);
                 
                 sendPresence();
-                const presenceInterval = setInterval(sendPresence, 2000);
-
+                const presenceInterval = setInterval(sendPresence, 3000);
+                
                 const cleanupInterval = setInterval(() => {
                     setLobbyPlayers(prev => prev.filter(p => {
                         if (p.senderId === mySenderId) return true;
@@ -1578,11 +1556,10 @@
                 return () => {
                     clearInterval(presenceInterval);
                     clearInterval(cleanupInterval);
-                    window.removeEventListener('mqtt-status-change', handleStatusChange);
                     window.removeEventListener('beforeunload', handleBeforeUnload);
                     api.sendEvent('player_leave', { senderId: mySenderId });
                 };
-            }, [roomCode]);
+            }, [roomCode, screen]);
 
             useEffect(() => {
                 const unsubPresence = api.subscribe('presence', (data) => {
@@ -1591,7 +1568,8 @@
                         return [...others, { ...data, lastSeen: Date.now() }];
                     });
                     
-                    if (data.isHost && data.matchStarted && screenRef.current !== 'battle') {
+                    // Если это Хост и он начал бой — переключаем экран
+                    if (data.isHost && data.matchStarted && screenRef.current === 'lobby') {
                         console.log("Detected host started match via presence. Forcing transition.");
                         setIsMatchStarted(true);
                         if(data.settings) {
@@ -1776,6 +1754,7 @@
                 setIsMatchStarted(true);
                 matchStartedRef.current = true;
                 
+                // СИНХРОННО обновляем latestPresenceRef
                 latestPresenceRef.current = {
                     ...latestPresenceRef.current,
                     matchStarted: true
@@ -1783,18 +1762,10 @@
                 
                 const settings = { radioFormat, gameMode, lifeType, livesCount };
                 
-                api.sendEvent('match_start', { settings, capturePoints }, { qos: 1 });
-                setTimeout(() => api.sendEvent('match_start', { settings, capturePoints }, { qos: 1 }), 500);
-                setTimeout(() => api.sendEvent('match_start', { settings, capturePoints }, { qos: 1 }), 1000);
-                setTimeout(() => api.sendEvent('match_start', { settings, capturePoints }, { qos: 1 }), 2000);
-                setTimeout(() => api.sendEvent('match_start', { settings, capturePoints }, { qos: 1 }), 4000);
-                
-                if (api.isConnected) {
-                    api.sendEvent('presence', {
-                        ...latestPresenceRef.current,
-                        lastSeen: Date.now()
-                    }, { qos: 1 });
-                }
+                // Отправляем match_start несколько раз для надёжности
+                api.sendEvent('match_start', { settings, capturePoints });
+                setTimeout(() => api.sendEvent('match_start', { settings, capturePoints }), 1000);
+                setTimeout(() => api.sendEvent('match_start', { settings, capturePoints }), 2000);
                 
                 const startLives = livesCount === 'inf' ? 'inf' : parseInt(livesCount);
                 setPersonalLives(startLives);
@@ -1846,12 +1817,6 @@
             });
             
             useEffect(() => { if (!visibleTabs.find(t => t.id === tab)) setTab('radio'); }, [role, tab, visibleTabs, radioFormat]);
-
-            useEffect(() => {
-                if (isMatchStarted && screen === 'lobby') {
-                    setScreen('battle');
-                }
-            }, [isMatchStarted, screen]);
 
             if (screen === 'login') {
                 return <LoginScreen callsign={callsign} setCallsign={setCallsign} onJoin={handleJoinLobby} onCreate={handleCreateLobby} />;
