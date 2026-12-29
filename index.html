@@ -142,7 +142,7 @@
                     mqttClient.unsubscribe(this.currentTopic);
                 }
                 this.currentTopic = newTopic;
-                mqttClient.subscribe(this.currentTopic);
+                mqttClient.subscribe(this.currentTopic, { qos: 1 });
             },
 
             init() {
@@ -204,10 +204,15 @@
                 });
             },
 
-            sendEvent(type, data) {
+            // ИСПРАВЛЕНИЕ: поддержка QoS и retain для надёжной доставки на мобильных
+            sendEvent(type, data, options = {}) {
                 if (mqttClient && api.isConnected && this.currentTopic) {
                     const payload = JSON.stringify({ senderId: mySenderId, type, data });
-                    mqttClient.publish(this.currentTopic, payload);
+                    const opts = {
+                        qos: options.qos || 0,
+                        retain: options.retain || false
+                    };
+                    mqttClient.publish(this.currentTopic, payload, opts);
                 }
             },
 
@@ -1496,6 +1501,8 @@
             useEffect(() => {
                 const unsubStart = api.subscribe('match_start', (data) => {
                     console.log("Received match_start", data);
+                    if (screenRef.current === 'battle') return;
+                    
                     setIsMatchStarted(true);
                     if(data.settings) {
                         setRadioFormat(data.settings.radioFormat || 'map');
@@ -1527,19 +1534,20 @@
                 return () => window.removeEventListener('player_left_event', handlePlayerLeft);
             }, []);
 
+            // ИСПРАВЛЕНИЕ: presence отправляется и на экране battle тоже
             useEffect(() => {
-                if (!roomCode || (screen !== 'lobby' && screen !== 'battle')) return;
+                if (!roomCode) return;
                 
                 const sendPresence = () => {
                     api.sendEvent('presence', {
                         ...latestPresenceRef.current,
                         lastSeen: Date.now()
-                    });
+                    }, { qos: 1 }); // QoS 1 для гарантированной доставки
                 };
                 
                 sendPresence();
-                const presenceInterval = setInterval(sendPresence, 3000);
-                
+                const presenceInterval = setInterval(sendPresence, 2000); // Уменьшили интервал для мобильных
+
                 const cleanupInterval = setInterval(() => {
                     setLobbyPlayers(prev => prev.filter(p => {
                         if (p.senderId === mySenderId) return true;
@@ -1559,7 +1567,7 @@
                     window.removeEventListener('beforeunload', handleBeforeUnload);
                     api.sendEvent('player_leave', { senderId: mySenderId });
                 };
-            }, [roomCode, screen]);
+            }, [roomCode]);
 
             useEffect(() => {
                 const unsubPresence = api.subscribe('presence', (data) => {
@@ -1569,7 +1577,7 @@
                     });
                     
                     // Если это Хост и он начал бой — переключаем экран
-                    if (data.isHost && data.matchStarted && screenRef.current === 'lobby') {
+                    if (data.isHost && data.matchStarted && screenRef.current !== 'battle') {
                         console.log("Detected host started match via presence. Forcing transition.");
                         setIsMatchStarted(true);
                         if(data.settings) {
@@ -1750,6 +1758,7 @@
                 api.sendEvent('settings_update', { ...newSettings, capturePoints });
             };
 
+            // ИСПРАВЛЕНИЕ: надёжный запуск боя с мобильного
             const startMatch = () => {
                 setIsMatchStarted(true);
                 matchStartedRef.current = true;
@@ -1762,10 +1771,21 @@
                 
                 const settings = { radioFormat, gameMode, lifeType, livesCount };
                 
-                // Отправляем match_start несколько раз для надёжности
-                api.sendEvent('match_start', { settings, capturePoints });
-                setTimeout(() => api.sendEvent('match_start', { settings, capturePoints }), 1000);
-                setTimeout(() => api.sendEvent('match_start', { settings, capturePoints }), 2000);
+                // ИСПРАВЛЕНИЕ: отправляем match_start с QoS 1 и retain=true
+                // retain=true гарантирует, что брокер сохранит сообщение и отправит его всем, кто подпишется позже
+                api.sendEvent('match_start', { settings, capturePoints }, { qos: 1, retain: true });
+                
+                // Повторные отправки для надёжности на мобильных
+                setTimeout(() => api.sendEvent('match_start', { settings, capturePoints }, { qos: 1, retain: true }), 500);
+                setTimeout(() => api.sendEvent('match_start', { settings, capturePoints }, { qos: 1, retain: true }), 1000);
+                setTimeout(() => api.sendEvent('match_start', { settings, capturePoints }, { qos: 1, retain: true }), 2000);
+                setTimeout(() => api.sendEvent('match_start', { settings, capturePoints }, { qos: 1, retain: true }), 4000);
+                
+                // Немедленно отправляем presence с matchStarted: true
+                api.sendEvent('presence', {
+                    ...latestPresenceRef.current,
+                    lastSeen: Date.now()
+                }, { qos: 1 });
                 
                 const startLives = livesCount === 'inf' ? 'inf' : parseInt(livesCount);
                 setPersonalLives(startLives);
@@ -1817,6 +1837,13 @@
             });
             
             useEffect(() => { if (!visibleTabs.find(t => t.id === tab)) setTab('radio'); }, [role, tab, visibleTabs, radioFormat]);
+
+            // ИСПРАВЛЕНИЕ: проверка при каждом рендере - если бой начался, но мы всё ещё в лобби, переходим
+            useEffect(() => {
+                if (isMatchStarted && screen === 'lobby') {
+                    setScreen('battle');
+                }
+            }, [isMatchStarted, screen]);
 
             if (screen === 'login') {
                 return <LoginScreen callsign={callsign} setCallsign={setCallsign} onJoin={handleJoinLobby} onCreate={handleCreateLobby} />;
