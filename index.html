@@ -127,14 +127,9 @@
         
         // ===== LIB: Network (MQTT) =====
         const mySenderId = Math.random().toString(36).slice(2);
-        const MQTT_BROKERS = [
-            'wss://broker.emqx.io:8084/mqtt',
-            'wss://broker.hivemq.com:8884/mqtt'
-        ];
+        const MQTT_BROKER = 'wss://broker.emqx.io:8084/mqtt';
         
         let mqttClient = null;
-        let currentBrokerIndex = 0;
-        let connectTimer = null;
         
         const api = {
             isConnected: false,
@@ -147,109 +142,73 @@
                     mqttClient.unsubscribe(this.currentTopic);
                 }
                 this.currentTopic = newTopic;
-                if (api.isConnected) {
-                    mqttClient.subscribe(this.currentTopic, { qos: 1 });
-                }
+                mqttClient.subscribe(this.currentTopic);
             },
 
             init() {
                 if (mqttClient) return;
-                
-                const tryConnect = (brokerUrl) => {
-                    // Очищаем предыдущий таймаут
-                    if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
-                    
-                    // Если клиент уже был — закрываем его
-                    if (mqttClient) {
-                        try { mqttClient.end(true); } catch(e) {}
-                        mqttClient = null;
+                mqttClient = mqtt.connect(MQTT_BROKER, {
+                    reconnectPeriod: 3000,
+                    connectTimeout: 10000,
+                    will: {
+                        topic: 'player_leave_global',
+                        payload: JSON.stringify({ type: 'player_leave', senderId: mySenderId }),
+                        qos: 1,
+                        retain: false
                     }
-                    
-                    mqttClient = mqtt.connect(brokerUrl, {
-                        reconnectPeriod: 3000,
-                        connectTimeout: 4000,
-                        will: {
-                            topic: 'player_leave_global',
-                            payload: JSON.stringify({ type: 'player_leave', senderId: mySenderId }),
-                            qos: 1,
-                            retain: false
-                        }
-                    });
-                    
-                    // Таймаут 4 секунды — переключаемся на резервный брокер
-                    connectTimer = setTimeout(() => {
-                        if (!api.isConnected && currentBrokerIndex < MQTT_BROKERS.length - 1) {
-                            currentBrokerIndex++;
-                            console.warn("MQTT: timeout on primary broker, switching to", MQTT_BROKERS[currentBrokerIndex]);
-                            tryConnect(MQTT_BROKERS[currentBrokerIndex]);
-                        }
-                    }, 4000);
-                    
-                    mqttClient.on('connect', () => {
-                        if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
-                        api.isConnected = true;
-                        // ИСПРАВЛЕНИЕ 1: подписываемся на текущий топик сразу после подключения
-                        if (api.currentTopic) {
-                            mqttClient.subscribe(api.currentTopic, { qos: 1 });
-                        }
-                        window.dispatchEvent(new Event('mqtt-status-change'));
-                    });
-                    
-                    mqttClient.on('close', () => {
-                        api.isConnected = false;
-                        window.dispatchEvent(new Event('mqtt-status-change'));
-                    });
-                    
-                    mqttClient.on('error', (err) => {
-                        console.warn("MQTT Error:", err);
-                        api.isConnected = false;
-                        window.dispatchEvent(new Event('mqtt-status-change'));
-                    });
-                    
-                    mqttClient.on('message', (topic, message) => {
-                        if (topic === 'player_leave_global') {
-                            try {
-                                const payload = JSON.parse(message.toString());
-                                if (payload.type === 'player_leave') {
-                                    window.dispatchEvent(new CustomEvent('player_left_event', { detail: payload.senderId }));
-                                }
-                            } catch(e) {}
-                            return;
-                        }
-
-                        if (topic === this.currentTopic) {
-                            try {
-                                const payload = JSON.parse(message.toString());
-                                if (payload.senderId === mySenderId) return;
-                                
-                                const eventData = payload.data || payload;
-                                
-                                api.listeners.forEach(l => {
-                                    if (l.type === payload.type) {
-                                        l.cb(eventData);
-                                    }
-                                });
-                            } catch(e) {
-                                console.error("MQTT parse error:", e);
-                            }
-                        }
-                    });
-                };
+                });
                 
-                tryConnect(MQTT_BROKERS[0]);
+                mqttClient.on('connect', () => {
+                    api.isConnected = true;
+                    window.dispatchEvent(new Event('mqtt-status-change'));
+                });
+                
+                mqttClient.on('close', () => {
+                    api.isConnected = false;
+                    window.dispatchEvent(new Event('mqtt-status-change'));
+                });
+                
+                mqttClient.on('error', (err) => {
+                    console.warn("MQTT Error:", err);
+                    api.isConnected = false;
+                    window.dispatchEvent(new Event('mqtt-status-change'));
+                });
+                
+                mqttClient.on('message', (topic, message) => {
+                    if (topic === 'player_leave_global') {
+                        try {
+                            const payload = JSON.parse(message.toString());
+                            if (payload.type === 'player_leave') {
+                                window.dispatchEvent(new CustomEvent('player_left_event', { detail: payload.senderId }));
+                            }
+                        } catch(e) {}
+                        return;
+                    }
+
+                    if (topic === this.currentTopic) {
+                        try {
+                            const payload = JSON.parse(message.toString());
+                            if (payload.senderId === mySenderId) return;
+                            
+                            const eventData = payload.data || payload;
+                            
+                            api.listeners.forEach(l => {
+                                if (l.type === payload.type) {
+                                    l.cb(eventData);
+                                }
+                            });
+                        } catch(e) {
+                            console.error("MQTT parse error:", e);
+                        }
+                    }
+                });
             },
 
-            sendEvent(type, data, options = {}) {
+            sendEvent(type, data) {
                 if (mqttClient && api.isConnected && this.currentTopic) {
                     const payload = JSON.stringify({ senderId: mySenderId, type, data });
-                    const opts = {
-                        qos: options.qos || 1, // ИСПРАВЛЕНИЕ 3: QoS 1 по умолчанию
-                        retain: options.retain || false
-                    };
-                    mqttClient.publish(this.currentTopic, payload, opts);
-                    return true;
+                    mqttClient.publish(this.currentTopic, payload);
                 }
-                return false;
             },
 
             subscribe(type, cb) {
