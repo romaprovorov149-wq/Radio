@@ -192,6 +192,7 @@
                             
                             const eventData = payload.data || payload;
                             
+                            // Обработка событий глобально
                             api.listeners.forEach(l => {
                                 if (l.type === payload.type) {
                                     l.cb(eventData);
@@ -649,6 +650,7 @@
         }
 
         function LobbyScreen({ roomCode, isHost, players, settings, updateSettings, startMatch, callsign, team, setTeam, role, onOpenClasses }) {
+            const availableRoles = ROLES_DATA.filter(r => !(r.id === 'scout' && settings.radioFormat === 'no_map'));
             const lifeOptions = settings.lifeType === 'personal' ? ['1', '3', '5', 'inf'] : ['10', '20', '30', 'inf'];
 
             return (
@@ -938,6 +940,7 @@
 
         window.scanStateGlobal = 'idle';
 
+        // ИСПРАВЛЕНИЕ 3: Маркеры теперь принимаются как пропсы из App, чтобы не теряться при смене вкладок
         function MapTab({ tab, role, gps, mockGps, encKey, callsign, team, gameMode, capturePoints, markers, setMarkers }) {
             const mapRef = useRef(null);
             const mapElRef = useRef(null);
@@ -976,6 +979,7 @@
                     
                     markersLayerRef.current = L.layerGroup().addTo(map);
 
+                    // Отрисовка актуальных меток при инициализации карты
                     markersRef.current.forEach(m => {
                         if (m.expiresAt > Date.now()) {
                             const color = m.type === 'enemy' ? '#ff2a2a' : '#00ff41';
@@ -1008,6 +1012,7 @@
                 } catch (err) { console.error("Map init error:", err); }
             }, []);
 
+            // ИСПРАВЛЕНИЕ 3: Перерисовка маркеров при смене вкладки или изменении пропса markers
             useEffect(() => {
                 if (tab !== 'map' || !mapRef.current) return;
                 const t = setTimeout(() => {
@@ -1447,6 +1452,8 @@
             const [winnerTeam, setWinnerTeam] = useState(null);
             
             const [lobbyPlayers, setLobbyPlayers] = useState([]);
+            
+            // ИСПРАВЛЕНИЕ 3: Поднятие состояния маркеров на уровень App, чтобы оно не терялось при смене вкладок
             const [markers, setMarkers] = useState([]);
 
             const gps = useGPS();
@@ -1493,6 +1500,7 @@
                 }
             }, [roomCode]);
 
+            // ИСПРАВЛЕНИЕ 1: Надежная обработка начала матча через api.subscribe
             useEffect(() => {
                 const unsubStart = api.subscribe('match_start', (data) => {
                     setIsMatchStarted(true);
@@ -1521,6 +1529,7 @@
                 return () => window.removeEventListener('player_left_event', handlePlayerLeft);
             }, []);
 
+            // ИСПРАВЛЕНИЕ 2: Стабильная очистка списка игроков с надежной проверкой lastSeen
             useEffect(() => {
                 if (!roomCode || (screen !== 'lobby' && screen !== 'battle')) return;
                 
@@ -1583,6 +1592,7 @@
                     }
                 });
                 
+                // ИСПРАВЛЕНИЕ 3: Глобальная подписка на маркеры, чтобы они не терялись
                 const unsubMarkers = api.subscribe('sync_markers', (data) => {
                     if (data.team !== teamRef.current) return;
                     if (data.action === 'remove') {
