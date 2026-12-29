@@ -125,8 +125,14 @@
     <script type="text/babel">
         const { useState, useEffect, useRef, useCallback, useMemo } = React;
         
-        // ===== LIB: Network (MQTT) =====
-        const mySenderId = Math.random().toString(36).slice(2);
+        // ===== ИСПРАВЛЕНИЕ 3: Постоянный ID сессии для восстановления после перезагрузки =====
+        const STORAGE_KEY = 'tactical_radio_state_v2';
+        let savedSenderId = localStorage.getItem('tactical_sender_id');
+        if (!savedSenderId) {
+            savedSenderId = Math.random().toString(36).slice(2);
+            localStorage.setItem('tactical_sender_id', savedSenderId);
+        }
+        const mySenderId = savedSenderId;
         const MQTT_BROKER = 'wss://broker.emqx.io:8084/mqtt';
         
         let mqttClient = null;
@@ -138,20 +144,22 @@
             
             setTopic(newTopic) {
                 if (!mqttClient) return;
-                if (this.currentTopic) {
+                if (this.currentTopic && this.currentTopic !== newTopic) {
                     mqttClient.unsubscribe(this.currentTopic);
                 }
                 this.currentTopic = newTopic;
-                mqttClient.subscribe(this.currentTopic);
+                mqttClient.subscribe(this.currentTopic, { qos: 1 });
             },
 
             init() {
                 if (mqttClient) return;
                 mqttClient = mqtt.connect(MQTT_BROKER, {
-                    reconnectPeriod: 3000,
+                    clientId: `tactical_${mySenderId}`,
+                    reconnectPeriod: 2000,
                     connectTimeout: 10000,
+                    clean: false, // Важно для получения retained сообщений после переподключения
                     will: {
-                        topic: 'player_leave_global',
+                        topic: 'tactical_global_will',
                         payload: JSON.stringify({ type: 'player_leave', senderId: mySenderId }),
                         qos: 1,
                         retain: false
@@ -161,6 +169,10 @@
                 mqttClient.on('connect', () => {
                     api.isConnected = true;
                     window.dispatchEvent(new Event('mqtt-status-change'));
+                    // Переподписываемся на текущую тему после реконнекта
+                    if (this.currentTopic) {
+                        mqttClient.subscribe(this.currentTopic, { qos: 1 });
+                    }
                 });
                 
                 mqttClient.on('close', () => {
@@ -175,7 +187,7 @@
                 });
                 
                 mqttClient.on('message', (topic, message) => {
-                    if (topic === 'player_leave_global') {
+                    if (topic === 'tactical_global_will') {
                         try {
                             const payload = JSON.parse(message.toString());
                             if (payload.type === 'player_leave') {
@@ -188,11 +200,10 @@
                     if (topic === this.currentTopic) {
                         try {
                             const payload = JSON.parse(message.toString());
-                            if (payload.senderId === mySenderId) return;
+                            if (payload.senderId === mySenderId) return; // Игнорируем свои же сообщения
                             
                             const eventData = payload.data || payload;
                             
-                            // Обработка событий глобально
                             api.listeners.forEach(l => {
                                 if (l.type === payload.type) {
                                     l.cb(eventData);
@@ -205,10 +216,11 @@
                 });
             },
 
-            sendEvent(type, data) {
+            // ИСПРАВЛЕНИЕ 2: Добавлена поддержка options (retain, qos) для надёжной доставки
+            sendEvent(type, data, options = {}) {
                 if (mqttClient && api.isConnected && this.currentTopic) {
                     const payload = JSON.stringify({ senderId: mySenderId, type, data });
-                    mqttClient.publish(this.currentTopic, payload);
+                    mqttClient.publish(this.currentTopic, payload, { qos: 1, ...options });
                 }
             },
 
@@ -649,14 +661,18 @@
             );
         }
 
-        function LobbyScreen({ roomCode, isHost, players, settings, updateSettings, startMatch, callsign, team, setTeam, role, onOpenClasses }) {
+        // ИСПРАВЛЕНИЕ 3: Добавлен проп onLeave для кнопки выхода
+        function LobbyScreen({ roomCode, isHost, players, settings, updateSettings, startMatch, callsign, team, setTeam, role, onOpenClasses, onLeave }) {
             const availableRoles = ROLES_DATA.filter(r => !(r.id === 'scout' && settings.radioFormat === 'no_map'));
             const lifeOptions = settings.lifeType === 'personal' ? ['1', '3', '5', 'inf'] : ['10', '20', '30', 'inf'];
 
             return (
                 <div className="h-full w-full flex flex-col bg-hull tactical-grid-bg p-4 overflow-y-auto">
                     <div className="max-w-2xl mx-auto w-full flex flex-col gap-4">
-                        <div className="text-center bg-black/60 border-2 border-amber rounded p-3">
+                        <div className="text-center bg-black/60 border-2 border-amber rounded p-3 relative">
+                            <button onClick={onLeave} className="absolute top-2 right-2 text-[10px] bg-blood/20 text-blood px-2 py-1 rounded border border-blood hover:bg-blood hover:text-white transition">
+                                ✕ ВЫЙТИ
+                            </button>
                             <div className="text-xs text-amber/70 tracking-widest">КОД КОМНАТЫ</div>
                             <div className="text-4xl font-bold text-amber tracking-[0.5em]">{roomCode}</div>
                         </div>
@@ -940,7 +956,6 @@
 
         window.scanStateGlobal = 'idle';
 
-        // ИСПРАВЛЕНИЕ 3: Маркеры теперь принимаются как пропсы из App, чтобы не теряться при смене вкладок
         function MapTab({ tab, role, gps, mockGps, encKey, callsign, team, gameMode, capturePoints, markers, setMarkers }) {
             const mapRef = useRef(null);
             const mapElRef = useRef(null);
@@ -979,7 +994,6 @@
                     
                     markersLayerRef.current = L.layerGroup().addTo(map);
 
-                    // Отрисовка актуальных меток при инициализации карты
                     markersRef.current.forEach(m => {
                         if (m.expiresAt > Date.now()) {
                             const color = m.type === 'enemy' ? '#ff2a2a' : '#00ff41';
@@ -1012,7 +1026,6 @@
                 } catch (err) { console.error("Map init error:", err); }
             }, []);
 
-            // ИСПРАВЛЕНИЕ 3: Перерисовка маркеров при смене вкладки или изменении пропса markers
             useEffect(() => {
                 if (tab !== 'map' || !mapRef.current) return;
                 const t = setTimeout(() => {
@@ -1428,37 +1441,44 @@
         
         // ===== MAIN APP =====
         function App() {
-            const [screen, setScreen] = useState('login');
+            // ИСПРАВЛЕНИЕ 3: Инициализация состояния из localStorage для сохранения сессии
+            const loadSavedState = () => {
+                try {
+                    const saved = localStorage.getItem(STORAGE_KEY);
+                    return saved ? JSON.parse(saved) : null;
+                } catch { return null; }
+            };
+            const savedState = loadSavedState();
+
+            const [screen, setScreen] = useState(savedState?.roomCode ? (savedState.isMatchStarted ? 'battle' : 'lobby') : 'login');
             const [previousScreen, setPreviousScreen] = useState('lobby');
-            const [callsign, setCallsign] = useState('ГРАНИТ-2');
-            const [roomCode, setRoomCode] = useState('');
-            const [isHost, setIsHost] = useState(false);
-            const [isMatchStarted, setIsMatchStarted] = useState(false);
+            const [callsign, setCallsign] = useState(savedState?.callsign || 'ГРАНИТ-2');
+            const [roomCode, setRoomCode] = useState(savedState?.roomCode || '');
+            const [isHost, setIsHost] = useState(savedState?.isHost || false);
+            const [isMatchStarted, setIsMatchStarted] = useState(savedState?.isMatchStarted || false);
             
             const [tab, setTab] = useState('radio');
-            const [role, setRole] = useState('fighter');
-            const [team, setTeam] = useState(null);
+            const [role, setRole] = useState(savedState?.role || 'fighter');
+            const [team, setTeam] = useState(savedState?.team || null);
             const [encKey, setEncKey] = useState('');
             
-            const [radioFormat, setRadioFormat] = useState('map');
-            const [gameMode, setGameMode] = useState('tdm');
-            const [lifeType, setLifeType] = useState('personal');
-            const [livesCount, setLivesCount] = useState('3');
-            const [capturePoints, setCapturePoints] = useState([]);
+            const [radioFormat, setRadioFormat] = useState(savedState?.radioFormat || 'map');
+            const [gameMode, setGameMode] = useState(savedState?.gameMode || 'tdm');
+            const [lifeType, setLifeType] = useState(savedState?.lifeType || 'personal');
+            const [livesCount, setLivesCount] = useState(savedState?.livesCount || '3');
+            const [capturePoints, setCapturePoints] = useState(savedState?.capturePoints || []);
             
-            const [personalLives, setPersonalLives] = useState(3);
-            const [teamLivesBlue, setTeamLivesBlue] = useState(20);
-            const [teamLivesRed, setTeamLivesRed] = useState(20);
+            const [personalLives, setPersonalLives] = useState(savedState?.personalLives || 3);
+            const [teamLivesBlue, setTeamLivesBlue] = useState(savedState?.teamLivesBlue || 20);
+            const [teamLivesRed, setTeamLivesRed] = useState(savedState?.teamLivesRed || 20);
             const [winnerTeam, setWinnerTeam] = useState(null);
             
             const [lobbyPlayers, setLobbyPlayers] = useState([]);
-            
-            // ИСПРАВЛЕНИЕ 3: Поднятие состояния маркеров на уровень App, чтобы оно не терялось при смене вкладок
             const [markers, setMarkers] = useState([]);
 
             const gps = useGPS();
             const [mockGps, setMockGps] = useState(null);
-            const [isDead, setIsDead] = useState(false);
+            const [isDead, setIsDead] = useState(savedState?.isDead || false);
             const [jamming, setJamming] = useState({ active: false, mode: null });
             const [concussed, setConcussed] = useState(false);
             const [log, setLog] = useState([]);
@@ -1480,6 +1500,20 @@
             const encKeyRef = useRef(encKey);
             encKeyRef.current = encKey;
 
+            // ИСПРАВЛЕНИЕ 3: Сохранение состояния при любых изменениях
+            useEffect(() => {
+                if (roomCode) {
+                    const stateToSave = {
+                        callsign, roomCode, isHost, role, team, screen, isMatchStarted,
+                        radioFormat, gameMode, lifeType, livesCount, capturePoints,
+                        personalLives, teamLivesBlue, teamLivesRed, isDead
+                    };
+                    localStorage.setItem(STORAGE_KEY, JSON.stringify(stateToSave));
+                } else {
+                    localStorage.removeItem(STORAGE_KEY);
+                }
+            }, [callsign, roomCode, isHost, role, team, screen, isMatchStarted, radioFormat, gameMode, lifeType, livesCount, capturePoints, personalLives, teamLivesBlue, teamLivesRed, isDead]);
+
             const latestPresenceRef = useRef({});
             useEffect(() => {
                 latestPresenceRef.current = {
@@ -1496,14 +1530,28 @@
 
             useEffect(() => {
                 if (roomCode) {
-                    api.setTopic(`chita/tactical/lobby_${roomCode}`);
+                    api.setTopic(`chita/tactical/room_${roomCode}`);
                 }
             }, [roomCode]);
 
-            // ИСПРАВЛЕНИЕ 1: Надежная обработка начала матча через api.subscribe
+            // ИСПРАВЛЕНИЕ 1: Оптимистичное добавление себя в список при входе
+            useEffect(() => {
+                if (roomCode && (screen === 'lobby' || screen === 'battle')) {
+                    setLobbyPlayers(prev => {
+                        const exists = prev.find(p => p.senderId === mySenderId);
+                        if (!exists) {
+                            return [...prev, { ...latestPresenceRef.current, lastSeen: Date.now() }];
+                        }
+                        return prev;
+                    });
+                }
+            }, [roomCode, screen]);
+
+            // ИСПРАВЛЕНИЕ 2: Надёжная обработка начала матча (срабатывает даже после реконнекта благодаря retain)
             useEffect(() => {
                 const unsubStart = api.subscribe('match_start', (data) => {
                     setIsMatchStarted(true);
+                    matchStartedRef.current = true;
                     setRadioFormat(data.settings?.radioFormat || 'map');
                     setGameMode(data.settings?.gameMode || 'tdm');
                     setLifeType(data.settings?.lifeType || 'personal');
@@ -1529,7 +1577,7 @@
                 return () => window.removeEventListener('player_left_event', handlePlayerLeft);
             }, []);
 
-            // ИСПРАВЛЕНИЕ 2: Стабильная очистка списка игроков с надежной проверкой lastSeen
+            // ИСПРАВЛЕНИЕ 1: Жёсткая очистка игроков, не выходивших на связь > 15 секунд + регулярный heartbeat
             useEffect(() => {
                 if (!roomCode || (screen !== 'lobby' && screen !== 'battle')) return;
                 
@@ -1540,16 +1588,17 @@
                     });
                 };
                 
-                sendPresence();
-                const presenceInterval = setInterval(sendPresence, 3000);
+                sendPresence(); // Сразу отправляем при входе
+                const presenceInterval = setInterval(sendPresence, 2000); // Каждые 2 секунды
                 
                 const cleanupInterval = setInterval(() => {
+                    const now = Date.now();
                     setLobbyPlayers(prev => prev.filter(p => {
-                        if (p.senderId === mySenderId) return true;
+                        if (p.senderId === mySenderId) return true; // Себя не удаляем
                         const lastSeen = Number(p.lastSeen) || 0;
-                        return (Date.now() - lastSeen) <= 20000;
+                        return (now - lastSeen) <= 15000; // Удаляем, если не было связи > 15 сек
                     }));
-                }, 3000);
+                }, 2000);
 
                 const handleBeforeUnload = () => {
                     api.sendEvent('player_leave', { senderId: mySenderId });
@@ -1592,7 +1641,6 @@
                     }
                 });
                 
-                // ИСПРАВЛЕНИЕ 3: Глобальная подписка на маркеры, чтобы они не терялись
                 const unsubMarkers = api.subscribe('sync_markers', (data) => {
                     if (data.team !== teamRef.current) return;
                     if (data.action === 'remove') {
@@ -1710,6 +1758,19 @@
                 playClick();
             };
 
+            // ИСПРАВЛЕНИЕ 3: Функция корректного выхода из комнаты с очисткой localStorage
+            const leaveRoom = () => {
+                playClick();
+                api.sendEvent('player_leave', { senderId: mySenderId });
+                localStorage.removeItem(STORAGE_KEY);
+                setRoomCode('');
+                setScreen('login');
+                setLobbyPlayers([]);
+                setIsMatchStarted(false);
+                setIsDead(false);
+                setMarkers([]);
+            };
+
             const updateSettings = (key, value) => {
                 const newSettings = { [key]: value };
                 if (key === 'radioFormat') setRadioFormat(value);
@@ -1728,11 +1789,12 @@
                 api.sendEvent('settings_update', { ...newSettings, capturePoints });
             };
 
+            // ИСПРАВЛЕНИЕ 2: Отправка match_start с флагом retain: true для гарантированной доставки мобильным клиентам
             const startMatch = () => {
                 setIsMatchStarted(true);
                 matchStartedRef.current = true;
                 const settings = { radioFormat, gameMode, lifeType, livesCount };
-                api.sendEvent('match_start', { settings, capturePoints });
+                api.sendEvent('match_start', { settings, capturePoints }, { retain: true });
                 const startLives = livesCount === 'inf' ? 'inf' : parseInt(livesCount);
                 setPersonalLives(startLives);
                 setTeamLivesBlue(startLives);
@@ -1802,7 +1864,20 @@
             }
 
             if (screen === 'lobby') {
-                return <LobbyScreen roomCode={roomCode} isHost={isHost} players={lobbyPlayers} settings={{ radioFormat, gameMode, lifeType, livesCount }} updateSettings={updateSettings} startMatch={startMatch} callsign={callsign} team={team} setTeam={setTeam} role={role} onOpenClasses={openClassSelection} />;
+                return <LobbyScreen 
+                    roomCode={roomCode} 
+                    isHost={isHost} 
+                    players={lobbyPlayers} 
+                    settings={{ radioFormat, gameMode, lifeType, livesCount }} 
+                    updateSettings={updateSettings} 
+                    startMatch={startMatch} 
+                    callsign={callsign} 
+                    team={team} 
+                    setTeam={setTeam} 
+                    role={role} 
+                    onOpenClasses={openClassSelection}
+                    onLeave={leaveRoom} 
+                />;
             }
 
             if (winnerTeam) {
@@ -1810,7 +1885,7 @@
                     <div className="h-full w-full flex flex-col bg-black items-center justify-center text-tactical p-6 text-center">
                         <div className="text-6xl mb-4">🏆</div>
                         <h1 className="text-3xl sm:text-4xl font-bold tracking-widest mb-2">ПОБЕДА КОМАНДЫ {winnerTeam === 'blue' ? 'СИНИХ' : 'КРАСНЫХ'}!</h1>
-                        <button onClick={() => { setScreen('lobby'); setWinnerTeam(null); playClick(); }} className="mt-8 px-8 py-4 bg-khaki text-black font-bold rounded hover:bg-amber transition">ВЕРНУТЬСЯ В ЛОББИ</button>
+                        <button onClick={() => { leaveRoom(); playClick(); }} className="mt-8 px-8 py-4 bg-khaki text-black font-bold rounded hover:bg-amber transition">ВЕРНУТЬСЯ НА ГЛАВНУЮ</button>
                     </div>
                 );
             }
