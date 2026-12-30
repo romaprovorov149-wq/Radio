@@ -137,8 +137,6 @@
         const mySenderId = getSessionId();
         
         const STORAGE_KEY = 'tactical_radio_state_v2';
-        
-        // ИСПРАВЛЕНИЕ: Единственный личный брокер WQTT.ru
         const MQTT_BROKER = 'wss://m9.wqtt.ru:24359';
         
         let mqttClient = null;
@@ -148,7 +146,7 @@
             listeners: [],
             currentTopic: null,
             currentBroker: 'Инициализация...',
-            onRx: null, // Колбэк для обновления счётчика RX в React
+            onRx: null,
             
             setTopic(newTopic) {
                 if (!mqttClient) return;
@@ -218,7 +216,6 @@
                             
                             const eventData = payload.data || payload;
                             
-                            // Обновляем счётчик полученных сообщений
                             if (api.onRx) api.onRx();
                             
                             api.listeners.forEach(l => {
@@ -698,7 +695,6 @@
                             <div className="text-xs text-amber/70 tracking-widest">КОД КОМНАТЫ</div>
                             <div className="text-4xl font-bold text-amber tracking-[0.5em]">{roomCode}</div>
                             
-                            {/* Техническая панель отладки MQTT */}
                             <div className="mt-3 pt-3 border-t border-amber/30 text-[10px] font-mono text-tactical/80 flex flex-col gap-1 items-start px-2">
                                 <div className="flex items-center gap-2">
                                     <span>БРОКЕР:</span>
@@ -841,18 +837,37 @@
             );
         }
 
+        // ===== ИСПРАВЛЕНИЕ: RadioTab с корректной работой PTT, сжатием и журналом =====
         function RadioTab({ gps, mockGps, jamming, concussed, callsign, isDead, onDie, externalLog, role, encKey, team }) {
             const [chIdx, setChIdx] = useState(0);
             const [ptt, setPtt] = useState(false);
             const [level, setLevel] = useState(0);
             const [localLog, setLocalLog] = useState([]);
-            const log = [...externalLog, ...localLog].sort((a, b) => b.timestamp - a.timestamp).slice(0, 20);
+            
             const channel = CHANNELS[chIdx];
             const blocked = jamming.active || concussed || isDead;
+            
             const mediaStream = useRef(null);
             const mediaRecorder = useRef(null);
             const analyser = useRef(null);
             const rafId = useRef(null);
+            const pttTimeoutRef = useRef(null); // Для авто-отключения через 8 сек
+
+            // ИСПРАВЛЕНИЕ 2: Храним актуальные значения в ref, чтобы избежать устаревших замыканий в подписках
+            const radioStateRef = useRef({
+                freq: channel.freq,
+                encKey,
+                team,
+                callsign,
+                role
+            });
+            useEffect(() => {
+                radioStateRef.current = { freq: channel.freq, encKey, team, callsign, role };
+            }, [channel.freq, encKey, team, callsign, role]);
+
+            const log = useMemo(() => {
+                return [...externalLog, ...localLog].sort((a, b) => b.timestamp - a.timestamp).slice(0, 20);
+            }, [externalLog, localLog]);
             
             const ensureMicStream = useCallback(async () => {
                 if (mediaStream.current) return mediaStream.current;
@@ -865,13 +880,25 @@
 
             const pressStart = useCallback(async () => {
                 if (blocked) return; 
-                playClick(); setPtt(true); 
+                playClick(); 
+                setPtt(true); 
+                
+                // ИСПРАВЛЕНИЕ 1: Авто-отключение через 8 секунд, чтобы не перегружать брокер
+                pttTimeoutRef.current = setTimeout(() => {
+                    if (ptt) pressEnd();
+                }, 8000);
+
                 const stream = await ensureMicStream();
                 if (!stream) return;
                 const audioTrack = stream.getAudioTracks()[0];
                 if (audioTrack) audioTrack.enabled = true;
+                
                 try {
-                    mediaRecorder.current = new MediaRecorder(stream);
+                    // ИСПРАВЛЕНИЕ 1: Низкий битрейт 12000 бит/с для мгновенной передачи через WQTT.ru
+                    mediaRecorder.current = new MediaRecorder(stream, { 
+                        mimeType: 'audio/webm;codecs=opus', 
+                        audioBitsPerSecond: 12000 
+                    });
                     const chunks = [];
                     mediaRecorder.current.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
                     mediaRecorder.current.onstop = () => {
@@ -879,11 +906,30 @@
                         const reader = new FileReader();
                         reader.readAsDataURL(blob);
                         reader.onloadend = () => {
-                            api.sendEvent('voice', { audioData: reader.result, freq: channel.freq, encKey, callsign, team });
+                            const state = radioStateRef.current;
+                            api.sendEvent('voice', { 
+                                audioData: reader.result, 
+                                freq: state.freq, 
+                                encKey: state.encKey, 
+                                callsign: state.callsign, 
+                                team: state.team 
+                            });
                         };
                     };
                     mediaRecorder.current.start();
-                } catch (err) {}
+                    
+                    // ИСПРАВЛЕНИЕ 3: Добавляем запись о начале передачи в свой журнал
+                    const state = radioStateRef.current;
+                    setLocalLog(prev => [{ 
+                        time: new Date().toTimeString().slice(0, 5), 
+                        callsign: state.callsign, 
+                        text: `[ПЕРЕДАЧА] ${state.freq.toFixed(1)} МГц`, 
+                        type: 'tx', 
+                        timestamp: Date.now() 
+                    }, ...prev]);
+
+                } catch (err) { console.error("MediaRecorder error:", err); }
+                
                 try {
                     const { ctx } = getCtx();
                     if (ctx) {
@@ -894,12 +940,22 @@
                         tick();
                     }
                 } catch (err) {}
-            }, [blocked, ensureMicStream, channel.freq, encKey, callsign, team]);
+            }, [blocked, ensureMicStream]);
             
             const pressEnd = useCallback(() => {
                 if (!ptt) return; 
-                playRoger(); setPtt(false); 
-                if (mediaRecorder.current && mediaRecorder.current.state !== 'inactive') mediaRecorder.current.stop();
+                playRoger(); 
+                setPtt(false); 
+                
+                // Очищаем таймер авто-отключения
+                if (pttTimeoutRef.current) {
+                    clearTimeout(pttTimeoutRef.current);
+                    pttTimeoutRef.current = null;
+                }
+
+                if (mediaRecorder.current && mediaRecorder.current.state !== 'inactive') {
+                    mediaRecorder.current.stop();
+                }
                 if (mediaStream.current) {
                     const audioTrack = mediaStream.current.getAudioTracks()[0];
                     if (audioTrack) audioTrack.enabled = false;
@@ -910,33 +966,69 @@
             
             useEffect(() => {
                 return () => {
+                    if (pttTimeoutRef.current) clearTimeout(pttTimeoutRef.current);
                     if (rafId.current) cancelAnimationFrame(rafId.current);
                     if (mediaRecorder.current && mediaRecorder.current.state !== 'inactive') mediaRecorder.current.stop();
                     if (mediaStream.current) { mediaStream.current.getTracks().forEach((t) => t.stop()); mediaStream.current = null; }
                 };
             }, []);
 
+            // ИСПРАВЛЕНИЕ 3: Приём голоса с использованием актуальных значений из ref
             useEffect(() => {
                 const unsub = api.subscribe('voice', (msg) => {
-                    if (msg.encKey !== encKey || msg.team !== team) return;
-                    let canHear = false;
-                    if (role === 'radio' && window.scanStateGlobal === 'active') canHear = true;
-                    else canHear = (msg.freq === channel.freq);
-                    if (canHear && msg.callsign !== callsign) {
+                    const eventData = msg.data || msg;
+                    const state = radioStateRef.current;
+                    
+                    // Проверяем ключ, команду и частоту
+                    if (eventData.encKey === state.encKey && eventData.team === state.team && eventData.freq === state.freq && eventData.callsign !== state.callsign) {
                         try {
-                            const audio = new Audio(msg.audioData);
+                            const audio = new Audio(eventData.audioData);
                             audio.play().catch(() => {});
-                            setLocalLog(prev => [{ time: new Date().toTimeString().slice(0, 5), callsign: msg.callsign, text: `[ГОЛОС] ${msg.freq} МГц`, type: 'alert', timestamp: Date.now() }, ...prev]);
+                            setLocalLog(prev => [{ 
+                                time: new Date().toTimeString().slice(0, 5), 
+                                callsign: eventData.callsign, 
+                                text: `[ГОЛОС] ${eventData.freq.toFixed(1)} МГц`, 
+                                type: 'alert', 
+                                timestamp: Date.now() 
+                            }, ...prev]);
                         } catch(e) {}
                     }
                 });
                 return unsub;
-            }, [encKey, callsign, role, channel.freq, team]);
+            }, []);
+
+            // ИСПРАВЛЕНИЕ 3: Приём текстовых сообщений (быстрые доклады, смерть и т.д.)
+            useEffect(() => {
+                const unsub = api.subscribe('radio_msg', (msg) => {
+                    const eventData = msg.data || msg;
+                    const state = radioStateRef.current;
+                    
+                    if (eventData.encKey === state.encKey && eventData.team === state.team) {
+                        setLocalLog(prev => [{ 
+                            time: eventData.time || new Date().toTimeString().slice(0, 5), 
+                            callsign: eventData.callsign, 
+                            text: eventData.text, 
+                            type: 'alert', 
+                            timestamp: eventData.timestamp || Date.now() 
+                        }, ...prev]);
+                    }
+                });
+                return unsub;
+            }, []);
 
             const sendQuickReport = (text) => {
-                const entry = { time: new Date().toTimeString().slice(0, 5), callsign, text, type: 'alert', timestamp: Date.now(), team };
+                const state = radioStateRef.current;
+                const entry = { 
+                    time: new Date().toTimeString().slice(0, 5), 
+                    callsign: state.callsign, 
+                    text, 
+                    type: 'alert', 
+                    timestamp: Date.now(), 
+                    team: state.team,
+                    encKey: state.encKey
+                };
                 setLocalLog(prev => [entry, ...prev]);
-                api.sendEvent('radio_msg', { ...entry, encKey });
+                api.sendEvent('radio_msg', entry);
                 playClick();
             };
             
@@ -980,8 +1072,8 @@
                         {log.map((m, i) => (
                             <div key={i} className="flex gap-2 py-0.5 border-b border-khaki/30 last:border-0">
                                 <span className="text-tactical/50 shrink-0">{m.time}</span>
-                                <span className={`shrink-0 ${m.type === 'alert' ? 'text-blood font-bold' : 'text-amber'}`}>{m.callsign}</span>
-                                <span className={`flex-1 ${m.type === 'alert' ? 'text-blood' : 'text-tactical/80'}`}>{m.text}</span>
+                                <span className={`shrink-0 ${m.type === 'alert' || m.type === 'tx' ? 'text-blood font-bold' : 'text-amber'}`}>{m.callsign}</span>
+                                <span className={`flex-1 ${m.type === 'alert' || m.type === 'tx' ? 'text-blood' : 'text-tactical/80'}`}>{m.text}</span>
                             </div>
                         ))}
                     </div>
@@ -1510,7 +1602,6 @@
             const [lobbyPlayers, setLobbyPlayers] = useState([]);
             const [markers, setMarkers] = useState([]);
             
-            // Счётчик полученных сообщений для отладки
             const [rxCount, setRxCount] = useState(0);
 
             const gps = useGPS();
@@ -1537,7 +1628,6 @@
             const encKeyRef = useRef(encKey);
             encKeyRef.current = encKey;
 
-            // Привязка колбэка обновления RX к глобальному API
             useEffect(() => {
                 api.onRx = () => setRxCount(c => c + 1);
                 return () => { api.onRx = null; };
