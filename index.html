@@ -138,15 +138,10 @@
         
         const STORAGE_KEY = 'tactical_radio_state_v2';
         
-        // ИСПРАВЛЕНИЕ: Список брокеров с резервным переключением
-        const BROKERS = [
-            'wss://broker.hivemq.com:8884/mqtt',
-            'wss://test.mosquitto.org:8081/mqtt'
-        ];
+        // ИСПРАВЛЕНИЕ: Единственный личный брокер WQTT.ru
+        const MQTT_BROKER = 'wss://m9.wqtt.ru:24359';
         
         let mqttClient = null;
-        let connectionTimer = null;
-        let currentBrokerIdx = 0;
         
         const api = {
             isConnected: false,
@@ -167,100 +162,75 @@
             init() {
                 if (mqttClient) return;
                 
-                const attemptConnection = () => {
-                    if (mqttClient) {
-                        mqttClient.end(true);
+                api.currentBroker = MQTT_BROKER;
+                window.dispatchEvent(new Event('mqtt-status-change'));
+
+                mqttClient = mqtt.connect(MQTT_BROKER, {
+                    clientId: `tactical_${mySenderId}`,
+                    username: 'u_E0G7VM',
+                    password: '49RHlrNA',
+                    keepalive: 20,
+                    reconnectPeriod: 1500,
+                    connectTimeout: 10000,
+                    clean: true,
+                    will: {
+                        topic: 'tactical_global_will',
+                        payload: JSON.stringify({ type: 'player_leave', senderId: mySenderId }),
+                        qos: 1,
+                        retain: false
                     }
-                    
-                    const url = BROKERS[currentBrokerIdx];
-                    api.currentBroker = url;
+                });
+
+                mqttClient.on('connect', () => {
+                    api.isConnected = true;
                     window.dispatchEvent(new Event('mqtt-status-change'));
-
-                    // clean: true критически важен для публичных брокеров, чтобы не было конфликтов сессий
-                    mqttClient = mqtt.connect(url, {
-                        clientId: `tactical_${mySenderId}`,
-                        reconnectPeriod: 3000,
-                        connectTimeout: 4000,
-                        clean: true,
-                        will: {
-                            topic: 'tactical_global_will',
-                            payload: JSON.stringify({ type: 'player_leave', senderId: mySenderId }),
-                            qos: 1,
-                            retain: false
-                        }
-                    });
-
-                    // Таймер принудительного переключения, если нет ответа за 4 секунды
-                    connectionTimer = setTimeout(() => {
-                        if (!api.isConnected && currentBrokerIdx < BROKERS.length - 1) {
-                            console.warn(`[MQTT] Брокер ${url} не отвечает. Переключение на резервный...`);
-                            currentBrokerIdx++;
-                            attemptConnection();
-                        }
-                    }, 4000);
-
-                    mqttClient.on('connect', () => {
-                        clearTimeout(connectionTimer);
-                        api.isConnected = true;
-                        window.dispatchEvent(new Event('mqtt-status-change'));
-                        if (this.currentTopic) {
-                            mqttClient.subscribe(this.currentTopic, { qos: 1 });
-                        }
-                    });
-                    
-                    mqttClient.on('close', () => {
-                        clearTimeout(connectionTimer);
-                        api.isConnected = false;
-                        window.dispatchEvent(new Event('mqtt-status-change'));
-                    });
-                    
-                    mqttClient.on('error', (err) => {
-                        clearTimeout(connectionTimer);
-                        console.warn(`[MQTT] Ошибка на ${BROKERS[currentBrokerIdx]}:`, err.message);
-                        api.isConnected = false;
-                        window.dispatchEvent(new Event('mqtt-status-change'));
-                        
-                        // Если произошла жёсткая ошибка подключения, сразу пробуем следующий
-                        if (currentBrokerIdx < BROKERS.length - 1) {
-                            currentBrokerIdx++;
-                            setTimeout(attemptConnection, 500);
-                        }
-                    });
-                    
-                    mqttClient.on('message', (topic, message) => {
-                        if (topic === 'tactical_global_will') {
-                            try {
-                                const payload = JSON.parse(message.toString());
-                                if (payload.type === 'player_leave') {
-                                    window.dispatchEvent(new CustomEvent('player_left_event', { detail: payload.senderId }));
-                                }
-                            } catch(e) {}
-                            return;
-                        }
-
-                        if (topic === this.currentTopic) {
-                            try {
-                                const payload = JSON.parse(message.toString());
-                                if (payload.senderId === mySenderId) return;
-                                
-                                const eventData = payload.data || payload;
-                                
-                                // Обновляем счётчик полученных сообщений
-                                if (api.onRx) api.onRx();
-                                
-                                api.listeners.forEach(l => {
-                                    if (l.type === payload.type) {
-                                        l.cb(eventData);
-                                    }
-                                });
-                            } catch(e) {
-                                console.error("MQTT parse error:", e);
+                    if (this.currentTopic) {
+                        mqttClient.subscribe(this.currentTopic, { qos: 1 });
+                    }
+                });
+                
+                mqttClient.on('close', () => {
+                    api.isConnected = false;
+                    window.dispatchEvent(new Event('mqtt-status-change'));
+                });
+                
+                mqttClient.on('error', (err) => {
+                    console.warn("[MQTT] Ошибка:", err.message);
+                    api.isConnected = false;
+                    window.dispatchEvent(new Event('mqtt-status-change'));
+                });
+                
+                mqttClient.on('message', (topic, message) => {
+                    if (topic === 'tactical_global_will') {
+                        try {
+                            const payload = JSON.parse(message.toString());
+                            if (payload.type === 'player_leave') {
+                                window.dispatchEvent(new CustomEvent('player_left_event', { detail: payload.senderId }));
                             }
-                        }
-                    });
-                };
+                        } catch(e) {}
+                        return;
+                    }
 
-                attemptConnection();
+                    if (topic === this.currentTopic) {
+                        try {
+                            const payload = JSON.parse(message.toString());
+                            if (payload.senderId === mySenderId) return;
+                            
+                            const eventData = payload.data || payload;
+                            
+                            // Обновляем счётчик полученных сообщений
+                            if (api.onRx) api.onRx();
+                            
+                            api.listeners.forEach(l => {
+                                if (l.type === payload.type) {
+                                    l.cb(eventData);
+                                }
+                            });
+                        } catch(e) {
+                            console.error("MQTT parse error:", e);
+                        }
+                    }
+                });
             },
 
             sendEvent(type, data, options = {}) {
@@ -601,7 +571,6 @@
                                     type="text" 
                                     maxLength={4} 
                                     value={codeInput} 
-                                    // ИСПРАВЛЕНИЕ: Жёсткая фильтрация, оставляем только цифры
                                     onChange={(e) => setCodeInput(e.target.value.replace(/\D/g, '').slice(0, 4))} 
                                     placeholder="0000" 
                                     className="w-full box-border bg-black/40 border border-khaki rounded text-center text-2xl font-bold text-amber outline-none focus:border-amber" 
@@ -729,7 +698,7 @@
                             <div className="text-xs text-amber/70 tracking-widest">КОД КОМНАТЫ</div>
                             <div className="text-4xl font-bold text-amber tracking-[0.5em]">{roomCode}</div>
                             
-                            {/* ИСПРАВЛЕНИЕ: Техническая панель отладки MQTT */}
+                            {/* Техническая панель отладки MQTT */}
                             <div className="mt-3 pt-3 border-t border-amber/30 text-[10px] font-mono text-tactical/80 flex flex-col gap-1 items-start px-2">
                                 <div className="flex items-center gap-2">
                                     <span>БРОКЕР:</span>
@@ -1541,7 +1510,7 @@
             const [lobbyPlayers, setLobbyPlayers] = useState([]);
             const [markers, setMarkers] = useState([]);
             
-            // ИСПРАВЛЕНИЕ: Счётчик полученных сообщений для отладки
+            // Счётчик полученных сообщений для отладки
             const [rxCount, setRxCount] = useState(0);
 
             const gps = useGPS();
@@ -1568,7 +1537,7 @@
             const encKeyRef = useRef(encKey);
             encKeyRef.current = encKey;
 
-            // ИСПРАВЛЕНИЕ: Привязка колбэка обновления RX к глобальному API
+            // Привязка колбэка обновления RX к глобальному API
             useEffect(() => {
                 api.onRx = () => setRxCount(c => c + 1);
                 return () => { api.onRx = null; };
@@ -1603,7 +1572,6 @@
 
             useEffect(() => {
                 if (roomCode) {
-                    // ИСПРАВЛЕНИЕ: Унифицированный и чистый формат топика
                     api.setTopic(`tactical/room/${roomCode}`);
                 }
             }, [roomCode]);
@@ -1823,7 +1791,6 @@
             const handleJoinLobby = (cs, code) => {
                 if (!cs) return;
                 setCallsign(cs);
-                // ИСПРАВЛЕНИЕ: Жёсткая нормализация кода комнаты (только 4 цифры)
                 const cleanCode = code.replace(/\D/g, '').padStart(4, '0');
                 setRoomCode(cleanCode);
                 setIsHost(false);
