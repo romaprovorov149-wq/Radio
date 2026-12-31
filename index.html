@@ -114,7 +114,6 @@
             transform-origin: center center;
         }
         
-        /* Стили для мини-игр */
         .oscilloscope-screen {
             background:
                 repeating-linear-gradient(0deg, rgba(0, 255, 65, 0.05) 1px, transparent 1px, transparent 20px),
@@ -1695,21 +1694,25 @@
             );
         }
 
-        // ===== НОВЫЙ JammingTab с мини-играми =====
+        // ===== ИСПРАВЛЕННЫЙ JammingTab с чистыми useEffect =====
         function JammingTab({ jamState, setJamState, jamTimeLeft, scanState, setScanState, scanTimeLeft }) {
             const [mode, setMode] = useState('listen');
             const noiseRef = useRef(null);
             
-            // Состояния мини-игры ОСЦИЛЛОГРАФ (Перехват)
+            // ===== ОСЦИЛЛОГРАФ (Перехват) =====
             const [oscActive, setOscActive] = useState(false);
             const [oscTimeLeft, setOscTimeLeft] = useState(15);
-            const [targetFreq, setTargetFreq] = useState(null);
+            const [targetFreq, setTargetFreq] = useState(130);
             const [sliderFreq, setSliderFreq] = useState(130.0);
             const [hackProgress, setHackProgress] = useState(0);
-            const oscIntervalRef = useRef(null);
-            const oscProgressIntervalRef = useRef(null);
             
-            // Состояния мини-игры КАЛИБРОВКА (РЭБ)
+            // Ref для актуальных значений в интервалах (избегаем пересоздания useEffect)
+            const sliderFreqRef = useRef(sliderFreq);
+            sliderFreqRef.current = sliderFreq;
+            const targetFreqRef = useRef(targetFreq);
+            targetFreqRef.current = targetFreq;
+            
+            // ===== КАЛИБРОВКА (РЭБ) =====
             const [calibActive, setCalibActive] = useState(false);
             const [calibTimeLeft, setCalibTimeLeft] = useState(12);
             const [cursorPos, setCursorPos] = useState(0);
@@ -1717,8 +1720,11 @@
             const [litNodes, setLitNodes] = useState(0);
             const [cursorSpeed, setCursorSpeed] = useState(1.5);
             const [cursorDir, setCursorDir] = useState(1);
-            const calibIntervalRef = useRef(null);
-            const calibTimerRef = useRef(null);
+            
+            const cursorDirRef = useRef(cursorDir);
+            cursorDirRef.current = cursorDir;
+            const cursorSpeedRef = useRef(cursorSpeed);
+            cursorSpeedRef.current = cursorSpeed;
 
             useEffect(() => { window.scanStateGlobal = scanState; }, [scanState]);
             
@@ -1732,26 +1738,26 @@
                 return () => { try { if (noiseRef.current) { noiseRef.current.stop(); noiseRef.current = null; } } catch(e) {} };
             }, [scanState, jamState]);
 
-            // ===== Логика мини-игры ОСЦИЛЛОГРАФ =====
+            // ===== Запуск мини-игры ОСЦИЛЛОГРАФ =====
             const startOscGame = () => {
                 playClick();
-                const newTarget = 80 + Math.random() * 100; // 80-180 МГц
+                const newTarget = 80 + Math.random() * 100;
                 setTargetFreq(newTarget);
                 setSliderFreq(130.0);
                 setHackProgress(0);
                 setOscTimeLeft(15);
                 setOscActive(true);
+            };
+            
+            // Таймер обратного отсчёта осциллографа
+            useEffect(() => {
+                if (!oscActive) return;
                 
-                // Таймер обратного отсчёта
-                oscIntervalRef.current = setInterval(() => {
+                const timer = setInterval(() => {
                     setOscTimeLeft(prev => {
                         if (prev <= 1) {
-                            // Время вышло — сбой
-                            clearInterval(oscIntervalRef.current);
-                            clearInterval(oscProgressIntervalRef.current);
                             setOscActive(false);
                             playErrorSound();
-                            // Откат 15 секунд
                             setScanState('cooldown');
                             setScanTimeLeft(15);
                             return 0;
@@ -1760,113 +1766,80 @@
                     });
                 }, 1000);
                 
-                // Обновление прогресса взлома каждые 100мс
-                oscProgressIntervalRef.current = setInterval(() => {
-                    setHackProgress(prev => {
-                        setSliderFreq(currentSlider => {
-                            setTargetFreq(currentTarget => {
-                                const diff = Math.abs(currentSlider - currentTarget);
-                                let delta = 0;
-                                if (diff < 2) {
-                                    delta = 2.5; // быстрое заполнение при точном совпадении
-                                } else if (diff < 5) {
-                                    delta = 1.0; // медленное заполнение
-                                } else if (diff < 15) {
-                                    delta = -0.5; // медленное падение
-                                } else {
-                                    delta = -2.0; // быстрое падение
-                                }
-                                const newProg = Math.max(0, Math.min(100, prev + delta));
-                                
-                                if (newProg >= 100) {
-                                    // Успех!
-                                    clearInterval(oscIntervalRef.current);
-                                    clearInterval(oscProgressIntervalRef.current);
-                                    setOscActive(false);
-                                    playRoger();
-                                    setScanState('active');
-                                    setScanTimeLeft(240); // 4 минуты
-                                }
-                                return currentTarget;
-                            });
-                            return currentSlider;
-                        });
-                        return prev; // Возвращаем старое значение, т.к. обновление идёт через setSliderFreq/setTargetFreq
-                    });
-                }, 100);
-            };
+                return () => clearInterval(timer);
+            }, [oscActive]);
             
-            // Правильный способ обновления прогресса — через отдельный useEffect
+            // Прогресс взлома (используем ref для актуальных значений)
             useEffect(() => {
                 if (!oscActive) return;
+                
                 const interval = setInterval(() => {
-                    setHackProgress(prev => {
-                        const diff = Math.abs(sliderFreq - (targetFreq || 130));
-                        let delta = 0;
-                        if (diff < 2) {
-                            delta = 2.5;
-                        } else if (diff < 5) {
-                            delta = 1.0;
-                        } else if (diff < 15) {
-                            delta = -0.5;
-                        } else {
-                            delta = -2.0;
-                        }
-                        const newProg = Math.max(0, Math.min(100, prev + delta));
-                        
-                        if (newProg >= 100) {
-                            clearInterval(oscIntervalRef.current);
-                            clearInterval(interval);
-                            setOscActive(false);
-                            playRoger();
-                            setScanState('active');
-                            setScanTimeLeft(240);
-                        }
-                        return newProg;
-                    });
+                    const diff = Math.abs(sliderFreqRef.current - targetFreqRef.current);
+                    let delta = 0;
+                    if (diff < 2) delta = 2.5;
+                    else if (diff < 5) delta = 1.0;
+                    else if (diff < 15) delta = -0.5;
+                    else delta = -2.0;
+                    
+                    setHackProgress(prev => Math.max(0, Math.min(100, prev + delta)));
                 }, 100);
+                
                 return () => clearInterval(interval);
-            }, [oscActive, sliderFreq, targetFreq]);
+            }, [oscActive]);
             
+            // Проверка победы осциллографа
             useEffect(() => {
-                return () => {
-                    if (oscIntervalRef.current) clearInterval(oscIntervalRef.current);
-                    if (oscProgressIntervalRef.current) clearInterval(oscProgressIntervalRef.current);
-                };
-            }, []);
-            
-            // Генерация SVG волны
-            const generateWavePath = (freq, width = 300, height = 80, phase = 0) => {
-                const periods = (freq - 80) / 10 + 2; // от 2 до 12 периодов
-                const points = [];
-                const steps = 100;
-                for (let i = 0; i <= steps; i++) {
-                    const x = (i / steps) * width;
-                    const y = height / 2 + Math.sin((i / steps) * periods * Math.PI * 2 + phase) * (height / 2 - 5);
-                    points.push(`${x},${y}`);
+                if (oscActive && hackProgress >= 100) {
+                    setOscActive(false);
+                    playRoger();
+                    setScanState('active');
+                    setScanTimeLeft(240);
                 }
-                return `M ${points.join(' L ')}`;
-            };
+            }, [oscActive, hackProgress]);
             
-            // ===== Логика мини-игры КАЛИБРОВКА =====
+            // ===== Запуск мини-игры КАЛИБРОВКА =====
             const startCalibGame = () => {
                 playClick();
                 setLitNodes(0);
                 setCursorPos(0);
                 setCursorDir(1);
                 setCursorSpeed(1.5);
-                // Случайная зелёная зона
-                const zoneStart = 20 + Math.random() * 50; // 20-70
+                const zoneStart = 20 + Math.random() * 50;
                 setTargetZone({ start: zoneStart, end: zoneStart + 15 });
                 setCalibTimeLeft(12);
                 setCalibActive(true);
+            };
+            
+            // Движение курсора калибровки
+            useEffect(() => {
+                if (!calibActive) return;
                 
-                // Таймер мини-игры
-                calibTimerRef.current = setInterval(() => {
+                const interval = setInterval(() => {
+                    setCursorPos(prev => {
+                        const dir = cursorDirRef.current;
+                        const speed = cursorSpeedRef.current;
+                        let newPos = prev + dir * speed;
+                        if (newPos >= 100) {
+                            setCursorDir(-1);
+                            newPos = 100;
+                        } else if (newPos <= 0) {
+                            setCursorDir(1);
+                            newPos = 0;
+                        }
+                        return newPos;
+                    });
+                }, 30);
+                
+                return () => clearInterval(interval);
+            }, [calibActive]);
+            
+            // Таймер калибровки
+            useEffect(() => {
+                if (!calibActive) return;
+                
+                const timer = setInterval(() => {
                     setCalibTimeLeft(prev => {
                         if (prev <= 1) {
-                            clearInterval(calibTimerRef.current);
-                            clearInterval(calibIntervalRef.current);
                             setCalibActive(false);
                             playErrorSound();
                             setJamState('cooldown');
@@ -1877,81 +1850,46 @@
                     });
                 }, 1000);
                 
-                // Движение курсора
-                calibIntervalRef.current = setInterval(() => {
-                    setCursorPos(prev => {
-                        setCursorDir(dir => {
-                            setCursorSpeed(speed => {
-                                let newPos = prev + dir * speed;
-                                let newDir = dir;
-                                if (newPos >= 100) {
-                                    newPos = 100;
-                                    newDir = -1;
-                                } else if (newPos <= 0) {
-                                    newPos = 0;
-                                    newDir = 1;
-                                }
-                                return speed;
-                            });
-                            return newDir;
-                        });
-                        return prev;
-                    });
-                }, 30);
-            };
+                return () => clearInterval(timer);
+            }, [calibActive]);
             
-            // Правильное движение курсора
+            // Проверка победы калибровки
             useEffect(() => {
-                if (!calibActive) return;
-                const interval = setInterval(() => {
-                    setCursorPos(prev => {
-                        let newPos = prev + cursorDir * cursorSpeed;
-                        if (newPos >= 100) {
-                            newPos = 100;
-                            setCursorDir(-1);
-                        } else if (newPos <= 0) {
-                            newPos = 0;
-                            setCursorDir(1);
-                        }
-                        return newPos;
-                    });
-                }, 30);
-                return () => clearInterval(interval);
-            }, [calibActive, cursorDir, cursorSpeed]);
+                if (calibActive && litNodes >= 4) {
+                    setCalibActive(false);
+                    playRoger();
+                    setJamState('active');
+                    setJamTimeLeft(240);
+                }
+            }, [calibActive, litNodes]);
             
+            // Подача импульса
             const handleImpulse = () => {
                 if (!calibActive) return;
                 playClick();
                 const inZone = cursorPos >= targetZone.start && cursorPos <= targetZone.end;
                 if (inZone) {
-                    // Попадание
                     playRoger();
-                    setLitNodes(prev => {
-                        const newLit = prev + 1;
-                        if (newLit >= 4) {
-                            // Успех!
-                            clearInterval(calibTimerRef.current);
-                            clearInterval(calibIntervalRef.current);
-                            setCalibActive(false);
-                            setJamState('active');
-                            setJamTimeLeft(240); // 4 минуты
-                        }
-                        return newLit;
-                    });
-                    setCursorSpeed(prev => prev + 0.4); // ускорение
+                    setLitNodes(prev => prev + 1);
+                    setCursorSpeed(prev => prev + 0.4);
                 } else {
-                    // Промах
                     playErrorSound();
                     setLitNodes(prev => Math.max(0, prev - 1));
                 }
             };
-            
-            useEffect(() => {
-                return () => {
-                    if (calibTimerRef.current) clearInterval(calibTimerRef.current);
-                    if (calibIntervalRef.current) clearInterval(calibIntervalRef.current);
-                };
-            }, []);
+
+            // Генерация SVG волны для осциллографа
+            const generateWavePath = (freq, width = 300, height = 80, phase = 0) => {
+                const periods = (freq - 80) / 10 + 2;
+                const points = [];
+                const steps = 100;
+                for (let i = 0; i <= steps; i++) {
+                    const x = (i / steps) * width;
+                    const y = height / 2 + Math.sin((i / steps) * periods * Math.PI * 2 + phase) * (height / 2 - 5);
+                    points.push(`${x},${y}`);
+                }
+                return `M ${points.join(' L ')}`;
+            };
 
             let jamBtnText, jamBtnClass;
             if (calibActive) {
@@ -1994,35 +1932,30 @@
                         <div className="flex-1 flex flex-col gap-3">
                             {oscActive ? (
                                 <>
-                                    {/* ОСЦИЛЛОГРАФ */}
                                     <div className="oscilloscope-screen p-3 flex flex-col items-center gap-2">
                                         <div className="text-[10px] text-tactical/70 tracking-widest">ВЗЛОМ ШИФРА: {oscTimeLeft}с</div>
                                         <svg width="100%" height="80" viewBox="0 0 300 80" preserveAspectRatio="none" style={{ maxWidth: '100%' }}>
-                                            {/* Сетка */}
                                             <line x1="0" y1="40" x2="300" y2="40" stroke="#4a5038" strokeWidth="0.5" strokeDasharray="2,2" />
-                                            {/* Волна противника (красная) */}
                                             <path 
-                                                d={generateWavePath(targetFreq || 130, 300, 80)} 
+                                                d={generateWavePath(targetFreq, 300, 80)} 
                                                 fill="none" 
                                                 stroke="#ff2a2a" 
                                                 strokeWidth="2"
                                                 opacity="0.8"
                                             />
-                                            {/* Волна Радиста (зелёная/оранжевая) */}
                                             <path 
                                                 d={generateWavePath(sliderFreq, 300, 80, Math.PI / 4)} 
                                                 fill="none" 
-                                                stroke={Math.abs(sliderFreq - (targetFreq || 130)) < 2 ? '#00ff41' : '#ff8a1e'} 
+                                                stroke={Math.abs(sliderFreq - targetFreq) < 2 ? '#00ff41' : '#ff8a1e'} 
                                                 strokeWidth="2"
-                                                style={{ filter: Math.abs(sliderFreq - (targetFreq || 130)) < 2 ? 'drop-shadow(0 0 6px #00ff41)' : 'none' }}
+                                                style={{ filter: Math.abs(sliderFreq - targetFreq) < 2 ? 'drop-shadow(0 0 6px #00ff41)' : 'none' }}
                                             />
                                         </svg>
                                         <div className="w-full flex justify-between text-[10px] text-tactical/60">
-                                            <span>ЦЕЛЬ: {(targetFreq || 0).toFixed(1)} МГц</span>
+                                            <span>ЦЕЛЬ: {targetFreq.toFixed(1)} МГц</span>
                                             <span>ВЫ: {sliderFreq.toFixed(1)} МГц</span>
                                         </div>
                                         
-                                        {/* Шкала взлома */}
                                         <div className="w-full bg-black/60 border border-khaki rounded h-4 relative overflow-hidden">
                                             <div 
                                                 className="h-full transition-all duration-100"
@@ -2038,7 +1971,6 @@
                                         </div>
                                     </div>
                                     
-                                    {/* Ползунок */}
                                     <div className="bg-black/40 border border-khaki rounded p-3">
                                         <div className="text-[10px] text-amber/70 tracking-widest mb-2">НАСТРОЙКА ЧАСТОТЫ</div>
                                         <input 
@@ -2085,7 +2017,6 @@
                         <div className="flex-1 flex flex-col gap-3">
                             {calibActive ? (
                                 <>
-                                    {/* Индикаторы узлов */}
                                     <div className="flex justify-center gap-3">
                                         {[1, 2, 3, 4].map(i => (
                                             <div key={i} className={`node-indicator ${i <= litNodes ? 'lit' : ''}`}>
@@ -2094,7 +2025,6 @@
                                         ))}
                                     </div>
                                     
-                                    {/* Трек калибровки */}
                                     <div className="calibration-track">
                                         <div 
                                             className="calibration-target"
@@ -2156,7 +2086,6 @@
             );
         }
 
-        // ===== ArtilleryTab со свободным целеуказанием =====
         function ArtilleryTab({ gps, mockGps, setConcussed, team }) {
             const mapRef = useRef(null);
             const mapElRef = useRef(null);
@@ -2182,7 +2111,6 @@
                     L.tileLayer('https://tile2.maps.2gis.com/tiles?x={x}&y={y}&z={z}&v=1', { maxZoom: 18 }).addTo(map);
                     mapRef.current = map;
                     
-                    // ИСПРАВЛЕНИЕ 3: Свободное целеуказание — клик всегда ставит маркер
                     map.on('click', (e) => {
                         setTarget({ lat: e.latlng.lat, lng: e.latlng.lng });
                     });
@@ -2197,7 +2125,6 @@
                 } catch (err) {}
             }, []);
 
-            // Маркер игрока со стрелкой
             useEffect(() => {
                 if (!mapRef.current || !currentGps) return;
                 const icon = createPlayerIcon(heading, currentGps.accuracy);
@@ -2213,7 +2140,6 @@
                 }
             }, [currentGps?.lat, currentGps?.lng, currentGps?.accuracy, heading]);
             
-            // Отрисовка маркера цели 🎯
             useEffect(() => {
                 if (!mapRef.current) return;
                 if (circleRef.current) {
