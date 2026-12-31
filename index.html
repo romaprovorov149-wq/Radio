@@ -1694,7 +1694,7 @@
             );
         }
 
-        // ===== ИСПРАВЛЕННЫЙ JammingTab с чистыми useEffect =====
+        // ===== ИСПРАВЛЕННЫЙ JammingTab с гарантированным рендером после мини-игр =====
         function JammingTab({ jamState, setJamState, jamTimeLeft, scanState, setScanState, scanTimeLeft }) {
             const [mode, setMode] = useState('listen');
             const noiseRef = useRef(null);
@@ -1706,7 +1706,6 @@
             const [sliderFreq, setSliderFreq] = useState(130.0);
             const [hackProgress, setHackProgress] = useState(0);
             
-            // Ref для актуальных значений в интервалах (избегаем пересоздания useEffect)
             const sliderFreqRef = useRef(sliderFreq);
             sliderFreqRef.current = sliderFreq;
             const targetFreqRef = useRef(targetFreq);
@@ -1757,6 +1756,7 @@
                     setOscTimeLeft(prev => {
                         if (prev <= 1) {
                             setOscActive(false);
+                            setHackProgress(0); // Сброс прогресса при проигрыше
                             playErrorSound();
                             setScanState('cooldown');
                             setScanTimeLeft(15);
@@ -1769,7 +1769,7 @@
                 return () => clearInterval(timer);
             }, [oscActive]);
             
-            // Прогресс взлома (используем ref для актуальных значений)
+            // Прогресс взлома
             useEffect(() => {
                 if (!oscActive) return;
                 
@@ -1791,6 +1791,7 @@
             useEffect(() => {
                 if (oscActive && hackProgress >= 100) {
                     setOscActive(false);
+                    setHackProgress(0); // Сброс прогресса при победе
                     playRoger();
                     setScanState('active');
                     setScanTimeLeft(240);
@@ -1841,6 +1842,7 @@
                     setCalibTimeLeft(prev => {
                         if (prev <= 1) {
                             setCalibActive(false);
+                            setLitNodes(0); // Сброс узлов при проигрыше
                             playErrorSound();
                             setJamState('cooldown');
                             setJamTimeLeft(15);
@@ -1857,6 +1859,7 @@
             useEffect(() => {
                 if (calibActive && litNodes >= 4) {
                     setCalibActive(false);
+                    setLitNodes(0); // Сброс узлов при победе
                     playRoger();
                     setJamState('active');
                     setJamTimeLeft(240);
@@ -1891,35 +1894,16 @@
                 return `M ${points.join(' L ')}`;
             };
 
-            let jamBtnText, jamBtnClass;
-            if (calibActive) {
-                jamBtnText = `⚡ КАЛИБРОВКА: ${calibTimeLeft}с`;
-                jamBtnClass = 'blink-red text-white border-blood';
-            } else if (jamState === 'active') { 
-                jamBtnText = `⚠ РЭБ АКТИВЕН: ${formatTime(jamTimeLeft)}`; 
-                jamBtnClass = 'bg-blood border-blood text-white'; 
-            } else if (jamState === 'cooldown') { 
-                jamBtnText = `ПЕРЕЗАРЯДКА: ${formatTime(jamTimeLeft)}`; 
-                jamBtnClass = 'bg-black/40 border-khaki text-khaki cursor-not-allowed'; 
-            } else {
-                jamBtnText = 'АКТИВИРОВАТЬ РЭБ'; 
-                jamBtnClass = 'bg-blood border-blood text-white';
-            }
+            // Функции остановки
+            const stopScan = () => {
+                playClick();
+                setScanState('idle');
+            };
             
-            let scanBtnText, scanBtnClass;
-            if (oscActive) {
-                scanBtnText = `📡 ВЗЛОМ: ${oscTimeLeft}с`;
-                scanBtnClass = 'blink-red text-white border-blood';
-            } else if (scanState === 'active') { 
-                scanBtnText = `ПЕРЕХВАТ АКТИВЕН: ${formatTime(scanTimeLeft)}`; 
-                scanBtnClass = 'bg-tactical border-tactical text-black font-bold'; 
-            } else if (scanState === 'cooldown') { 
-                scanBtnText = `ПЕРЕЗАРЯДКА: ${formatTime(scanTimeLeft)}`; 
-                scanBtnClass = 'bg-black/40 border-khaki text-khaki cursor-not-allowed'; 
-            } else {
-                scanBtnText = 'ЗАПУСТИТЬ ПЕРЕХВАТ'; 
-                scanBtnClass = 'bg-khaki border-amber text-amber';
-            }
+            const stopJam = () => {
+                playClick();
+                setJamState('idle');
+            };
 
             return (
                 <div className="h-full flex flex-col p-3 gap-3">
@@ -1989,20 +1973,38 @@
                                         </div>
                                     </div>
                                 </>
+                            ) : scanState === 'active' ? (
+                                <>
+                                    <div className="bg-tactical/20 border-2 border-tactical rounded-lg p-4 text-center shadow-[0_0_20px_rgba(0,255,65,0.3)]">
+                                        <div className="text-3xl font-bold text-tactical mb-2 drop-shadow-[0_0_8px_#00ff41]">📡 ПЕРЕХВАТ АКТИВЕН</div>
+                                        <div className="text-lg text-tactical font-bold">ОСТАЛОСЬ: {formatTime(scanTimeLeft)}</div>
+                                        <div className="text-[10px] text-tactical/60 mt-2 tracking-widest">ВРАЖЕСКИЙ ЭФИР ОТКРЫТ</div>
+                                    </div>
+                                    <button 
+                                        onClick={stopScan}
+                                        className="py-4 rounded-xl border-2 font-bold tracking-widest text-lg transition-all bg-blood border-blood text-white hover:bg-black hover:text-blood active:scale-95"
+                                    >
+                                        ⏹ ОСТАНОВИТЬ ПЕРЕХВАТ
+                                    </button>
+                                </>
+                            ) : scanState === 'cooldown' ? (
+                                <button 
+                                    disabled
+                                    className="py-4 rounded-xl border-2 font-bold tracking-widest text-lg bg-black/40 border-khaki text-khaki cursor-not-allowed"
+                                >
+                                    ⏳ ПЕРЕЗАРЯДКА ПЕРЕХВАТА: {formatTime(scanTimeLeft)}
+                                </button>
                             ) : (
                                 <>
                                     <div className="crt-display rounded-lg border-2 border-khaki p-4 text-center">
                                         <div className="text-[10px] tracking-widest opacity-70">ДЕШИФРАТОР</div>
-                                        <div className="text-3xl font-bold text-tactical mt-2">
-                                            {scanState === 'active' ? 'ПЕРЕХВАТ ВЕДЁТСЯ' : 'ОЖИДАНИЕ ВЗЛОМА'}
-                                        </div>
+                                        <div className="text-3xl font-bold text-tactical mt-2">ОЖИДАНИЕ ВЗЛОМА</div>
                                     </div>
                                     <button 
                                         onClick={startOscGame} 
-                                        disabled={scanState === 'cooldown' || scanState === 'active'} 
-                                        className={`py-4 rounded-xl border-2 font-bold tracking-widest text-lg transition-all ${scanBtnClass}`}
+                                        className="py-4 rounded-xl border-2 font-bold tracking-widest text-lg transition-all bg-khaki border-amber text-amber hover:bg-amber hover:text-black active:scale-95"
                                     >
-                                        {scanBtnText}
+                                        ЗАПУСТИТЬ ПЕРЕХВАТ
                                     </button>
                                     <div className="text-[11px] text-tactical/60 bg-black/40 border border-khaki rounded p-3">
                                         <div className="font-bold text-amber mb-1">📡 МИНИ-ИГРА «ОСЦИЛЛОГРАФ»</div>
@@ -2054,26 +2056,39 @@
                                         ⚡ ПОДАТЬ ИМПУЛЬС
                                     </button>
                                 </>
+                            ) : jamState === 'active' ? (
+                                <>
+                                    <div className="bg-blood/20 border-2 border-blood rounded-lg p-4 text-center pulse-red shadow-[0_0_20px_rgba(255,42,42,0.4)]">
+                                        <div className="text-3xl font-bold text-blood mb-2">⚠ РЭБ АКТИВЕН</div>
+                                        <div className="text-lg text-blood font-bold">ЭФИР ПОДАВЛЕН</div>
+                                        <div className="text-xl text-blood mt-2 font-bold tracking-widest">ОСТАЛОСЬ: {formatTime(jamTimeLeft)}</div>
+                                    </div>
+                                    <button 
+                                        onClick={stopJam}
+                                        className="py-4 rounded-xl border-2 font-bold tracking-widest text-lg transition-all bg-black border-blood text-blood hover:bg-blood hover:text-white active:scale-95"
+                                    >
+                                        ⏹ ВЫКЛЮЧИТЬ РЭБ
+                                    </button>
+                                </>
+                            ) : jamState === 'cooldown' ? (
+                                <button 
+                                    disabled
+                                    className="py-4 rounded-xl border-2 font-bold tracking-widest text-lg bg-black/40 border-khaki text-khaki cursor-not-allowed"
+                                >
+                                    ⏳ ПЕРЕЗАРЯДКА РЭБ: {formatTime(jamTimeLeft)}
+                                </button>
                             ) : (
                                 <>
                                     <div className="bg-black/40 border border-khaki rounded p-3 text-center">
                                         <div className="text-[10px] tracking-widest text-amber mb-2">РЕЖИМ ГЛУШЕНИЯ</div>
-                                        <div className="text-xl text-tactical">
-                                            {jamState === 'active' ? '⚠ КАНАЛ ПОДАВЛЕН' : 'Подавление всех частот в радиусе 50 м'}
-                                        </div>
+                                        <div className="text-xl text-tactical">Подавление всех частот в радиусе 50 м</div>
                                     </div>
                                     <button 
                                         onClick={startCalibGame} 
-                                        disabled={jamState === 'cooldown' || jamState === 'active'} 
-                                        className={`py-5 rounded-xl border-4 font-bold tracking-widest text-xl transition-all ${jamBtnClass}`}
+                                        className="py-5 rounded-xl border-4 font-bold tracking-widest text-xl transition-all bg-blood border-blood text-white hover:bg-black hover:text-blood active:scale-95"
                                     >
-                                        {jamBtnText}
+                                        АКТИВИРОВАТЬ РЭБ
                                     </button>
-                                    {jamState === 'active' && (
-                                        <div className="bg-blood/20 border-2 border-blood rounded p-3 text-center text-blood font-bold tracking-widest pulse-red">
-                                            ⚠ КАНАЛ ПОДАВЛЕН ⚠
-                                        </div>
-                                    )}
                                     <div className="text-[11px] text-tactical/60 bg-black/40 border border-khaki rounded p-3">
                                         <div className="font-bold text-amber mb-1">⚡ МИНИ-ИГРА «КАЛИБРОВКА ИМПУЛЬСА»</div>
                                         <div>Нажмите «ПОДАТЬ ИМПУЛЬС», когда курсор в зелёной зоне. 4 попадания — запуск РЭБ на 4 мин. Промах — узел гаснет.</div>
