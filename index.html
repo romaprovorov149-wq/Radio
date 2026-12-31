@@ -6,22 +6,13 @@
     <meta name="theme-color" content="#1a1d1a" />
     <title>Полевой-1 — Тактическая Рация</title>
     
-    <!-- CDN: React, ReactDOM, Babel -->
     <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
     <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
     <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
-    
-    <!-- CDN: Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
-    
-    <!-- CDN: Leaflet -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" />
     <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-
-    <!-- CDN: MQTT.js -->
     <script src="https://cdn.jsdelivr.net/npm/mqtt/dist/mqtt.min.js"></script>
-    
-    <!-- CDN: Шрифты -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=Share+Tech+Mono&display=swap" rel="stylesheet" />
     
@@ -118,7 +109,6 @@
             backdrop-filter: blur(2px);
         }
         
-        /* ИСПРАВЛЕНИЕ: Плавный поворот стрелки игрока */
         .player-marker-rotator {
             transition: transform 0.25s ease-out;
             transform-origin: center center;
@@ -515,7 +505,6 @@
             } catch (err) { return '--'; }
         }
         
-        // ИСПРАВЛЕНИЕ: Плавный GPS с фильтром грубых данных
         function useGPS() {
             const [pos, setPos] = useState(null);
             const bestAccuracyRef = useRef(Infinity);
@@ -525,7 +514,6 @@
                 const id = navigator.geolocation.watchPosition(
                     (p) => {
                         const newAccuracy = p.coords.accuracy;
-                        // Фильтр: не обновляем, если новая точка сильно хуже лучшей известной
                         if (newAccuracy > 80 && bestAccuracyRef.current < 80) {
                             return;
                         }
@@ -546,37 +534,27 @@
             return pos;
         }
 
-        // ИСПРАВЛЕНИЕ: Хук для получения азимута (направления взгляда) с датчика ориентации
         function useHeading() {
             const [heading, setHeading] = useState(null);
-            const [permission, setPermission] = useState('unknown'); // unknown | granted | denied | prompt
+            const [permission, setPermission] = useState('unknown');
             
             useEffect(() => {
                 const handler = (e) => {
                     let h = null;
-                    // iOS Safari
                     if (e.webkitCompassHeading !== undefined && e.webkitCompassHeading !== null) {
                         h = e.webkitCompassHeading;
                     } 
-                    // Android / стандарт
                     else if (e.alpha !== null) {
-                        // absolute (если есть) или обычный
-                        if (e.absolute) {
-                            h = (360 - e.alpha) % 360;
-                        } else {
-                            h = (360 - e.alpha) % 360;
-                        }
+                        h = (360 - e.alpha) % 360;
                     }
                     if (h !== null && !isNaN(h)) {
                         setHeading(h);
                     }
                 };
                 
-                // Определяем, нужно ли разрешение (iOS 13+)
                 if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
                     setPermission('prompt');
                 } else if (typeof DeviceOrientationEvent !== 'undefined') {
-                    // Android и другие — просто подписываемся
                     window.addEventListener('deviceorientation', handler, true);
                     window.addEventListener('deviceorientationabsolute', handler, true);
                     setPermission('granted');
@@ -623,6 +601,27 @@
             return { heading, permission, requestPermission };
         }
 
+        // НОВЫЙ ХУК: Таймер раунда
+        function useMatchTimer(isMatchStarted, roundDuration, matchStartTime) {
+            const [remaining, setRemaining] = useState(null);
+            useEffect(() => {
+                if (!isMatchStarted || roundDuration === 'inf' || !matchStartTime) {
+                    setRemaining(null);
+                    return;
+                }
+                const update = () => {
+                    const elapsed = (Date.now() - matchStartTime) / 1000;
+                    const total = parseInt(roundDuration) * 60;
+                    const rem = Math.max(0, total - elapsed);
+                    setRemaining(rem);
+                };
+                update();
+                const interval = setInterval(update, 1000);
+                return () => clearInterval(interval);
+            }, [isMatchStarted, roundDuration, matchStartTime]);
+            return remaining;
+        }
+
         const formatTime = (seconds) => {
             const m = Math.floor(seconds / 60);
             const s = Math.floor(seconds % 60);
@@ -641,7 +640,6 @@
             { id: 'radio', label: 'РАДИСТ', icon: '📡', desc: 'Рация, 3 метки, «РЭБ / Перехват» (4 мин), «Артиллерия».' }
         ];
 
-        // ИСПРАВЛЕНИЕ: Фабрика для создания маркера игрока со стрелкой направления
         function createPlayerIcon(heading, accuracy) {
             const rotation = (heading !== null && heading !== undefined) ? heading : 0;
             const accuracyRadius = Math.max(15, Math.min(accuracy || 20, 100));
@@ -799,9 +797,11 @@
             );
         }
 
-        function LobbyScreen({ roomCode, isHost, players, settings, updateSettings, startMatch, callsign, team, setTeam, role, onOpenClasses, onLeave, rxCount }) {
+        // ИЗМЕНЁН: Добавлены isInBattle, roundDuration, scoreBlue, scoreRed, onEndMatch, onResumeBattle
+        function LobbyScreen({ roomCode, isHost, players, settings, updateSettings, startMatch, callsign, team, setTeam, role, onOpenClasses, onLeave, rxCount, isInBattle, roundDuration, scoreBlue, scoreRed, onEndMatch, onResumeBattle }) {
             const availableRoles = ROLES_DATA.filter(r => !(r.id === 'scout' && settings.radioFormat === 'no_map'));
             const lifeOptions = settings.lifeType === 'personal' ? ['1', '3', '5', 'inf'] : ['10', '20', '30', 'inf'];
+            const roundOptions = ['10', '15', '20', '30', 'inf'];
 
             return (
                 <div className="h-full w-full flex flex-col bg-hull tactical-grid-bg p-4 overflow-y-auto">
@@ -810,8 +810,16 @@
                             <button onClick={onLeave} className="absolute top-2 right-2 text-[10px] bg-blood/20 text-blood px-2 py-1 rounded border border-blood hover:bg-blood hover:text-white transition">
                                 ✕ ВЫЙТИ
                             </button>
-                            <div className="text-xs text-amber/70 tracking-widest">КОД КОМНАТЫ</div>
+                            <div className="text-xs text-amber/70 tracking-widest">{isInBattle ? 'МЕНЮ РАУНДА' : 'КОД КОМНАТЫ'}</div>
                             <div className="text-4xl font-bold text-amber tracking-[0.5em]">{roomCode}</div>
+                            
+                            {isInBattle && (
+                                <div className="mt-2 flex justify-center gap-4 text-sm font-bold">
+                                    <span className="text-teamBlue">🔵 СИНИЕ: {scoreBlue}</span>
+                                    <span className="text-tactical/50">|</span>
+                                    <span className="text-teamRed">🔴 КРАСНЫЕ: {scoreRed}</span>
+                                </div>
+                            )}
                             
                             <div className="mt-3 pt-3 border-t border-amber/30 text-[10px] font-mono text-tactical/80 flex flex-col gap-1 items-start px-2">
                                 <div className="flex items-center gap-2">
@@ -846,7 +854,8 @@
                             </div>
                         </div>
 
-                        {isHost && (
+                        {/* Настройки матча — только до начала боя */}
+                        {isHost && !isInBattle && (
                             <div className="bg-black/40 border border-khaki rounded p-4 flex flex-col gap-3">
                                 <div className="text-xs text-amber/70 tracking-widest mb-1">НАСТРОЙКИ МАТЧА (ХОСТ)</div>
                                 <div className="grid grid-cols-2 gap-2">
@@ -868,6 +877,19 @@
                                         </button>
                                     ))}
                                 </div>
+                                
+                                {/* НОВОЕ: Выбор длительности раунда */}
+                                <div className="pt-2 border-t border-khaki/30">
+                                    <div className="text-[10px] text-amber/70 tracking-widest mb-2">⏱ ДЛИТЕЛЬНОСТЬ РАУНДА</div>
+                                    <div className="grid grid-cols-5 gap-1">
+                                        {roundOptions.map(opt => (
+                                            <button key={opt} onClick={() => updateSettings('roundDuration', opt)} className={`py-2 rounded border text-xs font-bold ${roundDuration === opt ? 'bg-amber/20 border-amber text-amber' : 'bg-black/40 border-khaki text-tactical/60'}`}>
+                                                {opt === 'inf' ? '∞' : `${opt}м`}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                                
                                 {settings.gameMode === 'capture' && (
                                     <button onClick={() => updateSettings('openPoints', true)} className="w-full py-2 bg-khaki text-black font-bold rounded text-xs hover:bg-amber transition">
                                         📍 РАССТАВИТЬ ТОЧКИ А / Б / В НА КАРТЕ
@@ -888,22 +910,49 @@
                             </button>
                         </div>
 
-                        {isHost ? (
-                            <button onClick={startMatch} disabled={!team || !role} className="w-full py-4 text-xl font-bold rounded transition-all flex items-center justify-center gap-2 bg-tactical text-black border-2 border-tactical shadow-[0_0_20px_#00ff41] hover:bg-amber hover:border-amber disabled:opacity-50 disabled:cursor-not-allowed">
-                                🚀 НАЧАТЬ БОЙ ДЛЯ ВСЕХ
-                            </button>
-                        ) : (
-                            <div className="w-full py-4 text-xl font-bold rounded bg-black/40 border-2 border-khaki text-khaki text-center animate-pulse">
-                                ⏳ ОЖИДАНИЕ КОМАНДИРА...
+                        {/* Нижние кнопки — разные для боя и лобби */}
+                        {isInBattle ? (
+                            <div className="flex flex-col gap-2">
+                                {isHost && (
+                                    <button 
+                                        onClick={() => {
+                                            if (window.confirm('⚠ ПОДТВЕРДИТЕ: Завершить текущий раунд?')) {
+                                                onEndMatch('host_end');
+                                            }
+                                        }}
+                                        className="w-full py-4 text-xl font-bold rounded transition-all flex items-center justify-center gap-2 bg-blood text-white border-2 border-blood hover:bg-black hover:text-blood"
+                                    >
+                                        ⏹ ЗАВЕРШИТЬ РАУНД
+                                    </button>
+                                )}
+                                <button 
+                                    onClick={onResumeBattle}
+                                    className="w-full py-4 text-xl font-bold rounded transition-all flex items-center justify-center gap-2 bg-tactical text-black border-2 border-tactical shadow-[0_0_20px_#00ff41] hover:bg-amber hover:border-amber"
+                                >
+                                    ▶ ВЕРНУТЬСЯ В БОЙ
+                                </button>
                             </div>
+                        ) : (
+                            isHost ? (
+                                <button onClick={startMatch} disabled={!team || !role} className="w-full py-4 text-xl font-bold rounded transition-all flex items-center justify-center gap-2 bg-tactical text-black border-2 border-tactical shadow-[0_0_20px_#00ff41] hover:bg-amber hover:border-amber disabled:opacity-50 disabled:cursor-not-allowed">
+                                    🚀 НАЧАТЬ БОЙ ДЛЯ ВСЕХ
+                                </button>
+                            ) : (
+                                <div className="w-full py-4 text-xl font-bold rounded bg-black/40 border-2 border-khaki text-khaki text-center animate-pulse">
+                                    ⏳ ОЖИДАНИЕ КОМАНДИРА...
+                                </div>
+                            )
                         )}
                     </div>
                 </div>
             );
         }
 
-        function StatusBar({ gps, mockGps, setMockGps, callsign, role, roles, encKey, setEncKey, team, gameMode, onOpenLobby, onOpenClasses, lifeType, personalLives, teamLivesBlue, teamLivesRed }) {
+        // ИЗМЕНЁН: Добавлен таймер раунда
+        function StatusBar({ gps, mockGps, setMockGps, callsign, role, roles, encKey, setEncKey, team, gameMode, onOpenMenu, onOpenClasses, lifeType, personalLives, teamLivesBlue, teamLivesRed, isMatchStarted, roundDuration, matchStartTime }) {
             const [mqttStatus, setMqttStatus] = useState('ПОДКЛЮЧЕНИЕ...');
+            const remaining = useMatchTimer(isMatchStarted, roundDuration, matchStartTime);
+            
             useEffect(() => {
                 const updateStatus = () => setMqttStatus(api.isConnected ? 'СЕРВЕР: ОНЛАЙН' : 'ПОДКЛЮЧЕНИЕ...');
                 updateStatus();
@@ -922,7 +971,7 @@
                 <header className="bg-hull-light border-b-2 border-khaki px-2 py-2 flex flex-col gap-2 text-xs shrink-0">
                     <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 flex-1">
-                            <button onClick={onOpenLobby} className="p-1.5 bg-black/40 rounded border border-khaki text-amber hover:bg-amber hover:text-black transition" title="В лобби">🏛️</button>
+                            <button onClick={onOpenMenu} className="p-1.5 bg-black/40 rounded border border-khaki text-amber hover:bg-amber hover:text-black transition" title={isMatchStarted ? "Меню раунда" : "В лобби"}>🏛️</button>
                             <div className="flex items-center gap-1.5 bg-black/40 px-2 py-1 rounded border border-khaki shrink-0">
                                 <span className="text-tactical font-bold">{currentGps ? `${currentGps.accuracy.toFixed(0)}м` : 'NO FIX'}</span>
                             </div>
@@ -936,6 +985,13 @@
                                 <span className="text-[9px] text-tactical/70">{livesDisplay}</span>
                             </div>
                         </div>
+                        {/* НОВОЕ: Таймер раунда */}
+                        {remaining !== null && (
+                            <div className={`flex items-center gap-1 px-2 py-1 rounded border bg-black/40 ${remaining <= 60 ? 'border-blood text-blood blink-red' : 'border-amber text-amber'}`}>
+                                <span className="text-[10px]">⏱</span>
+                                <span className="text-sm font-bold tracking-wider">{formatTime(remaining)}</span>
+                            </div>
+                        )}
                         <div className={`flex items-center gap-1 px-2 py-1 rounded border ${api.isConnected ? 'border-tactical text-tactical' : 'border-amber text-amber'} bg-black/40`}>
                             <div className={`w-2 h-2 rounded-full ${api.isConnected ? 'bg-tactical animate-pulse' : 'bg-amber animate-pulse'}`}></div>
                             <span className="text-[9px] font-bold hidden sm:inline">{mqttStatus}</span>
@@ -1201,11 +1257,9 @@
             const markersLayerRef = useRef(null);
             const captureMarkersRef = useRef({});
             
-            // ИСПРАВЛЕНИЕ: Ссылки на маркер игрока и его первый GPS-фикс
             const playerMarkerRef = useRef(null);
             const isFirstGpsFixRef = useRef(true);
             
-            // ИСПРАВЛЕНИЕ: Получаем азимут с датчика ориентации
             const { heading, permission, requestPermission } = useHeading();
             
             const teamRef = useRef(team);
@@ -1246,7 +1300,6 @@
                 });
             }, [callsign, setMarkers]);
 
-            // Инициализация карты
             useEffect(() => {
                 try {
                     if (typeof window.L === 'undefined') { setLeafletError(true); return; }
@@ -1274,7 +1327,6 @@
                 } catch (err) { console.error("Map init error:", err); }
             }, []);
 
-            // ИСПРАВЛЕНИЕ: Отрисовка маркера игрока со стрелкой (обновляется при изменении GPS и азимута)
             useEffect(() => {
                 if (!mapRef.current || !currentGps) return;
                 
@@ -1286,7 +1338,6 @@
                         zIndexOffset: 1000 
                     }).addTo(mapRef.current);
                     
-                    // ИСПРАВЛЕНИЕ: Центрируем карту только при ПЕРВОМ получении GPS
                     if (isFirstGpsFixRef.current) {
                         mapRef.current.setView([currentGps.lat, currentGps.lng], 17);
                         isFirstGpsFixRef.current = false;
@@ -1297,7 +1348,6 @@
                 }
             }, [currentGps?.lat, currentGps?.lng, currentGps?.accuracy, heading]);
 
-            // Перерисовка меток союзников
             useEffect(() => {
                 if (tab !== 'map' || !mapRef.current || !markersLayerRef.current) return;
                 
@@ -1326,7 +1376,6 @@
                 });
             }, [markers, tab, callsign, updateMyMarkers]);
 
-            // Обработчик клика по карте для добавления метки
             useEffect(() => {
                 if (!mapRef.current) return;
                 
@@ -1373,7 +1422,6 @@
                 };
             }, [mapRef.current, isOnCooldown, markers, callsign, role, updateMyMarkers, setCooldownUntil]);
 
-            // Переключение слоев карты
             useEffect(() => {
                 if (!mapRef.current) return;
                 try {
@@ -1383,7 +1431,6 @@
                 } catch (err) {}
             }, [mapLayer]);
 
-            // Отрисовка точек захвата
             useEffect(() => {
                 if (!mapRef.current) return;
                 Object.values(captureMarkersRef.current).forEach(m => mapRef.current.removeLayer(m));
@@ -1403,20 +1450,19 @@
             const grid = currentGps ? getGridSquare(currentGps.lat, currentGps.lng) : '--';
             const myCount = markers.filter(m => m.owner === callsign && m.expiresAt > Date.now()).length;
 
-            // ИСПРАВЛЕНИЕ: Обработчик кнопки КОМПАС (запрос разрешения на iOS)
             const handleCompressClick = async () => {
                 playClick();
                 if (permission === 'prompt') {
                     const granted = await requestPermission();
                     if (granted) {
-                        alert("🧭 Компас активирован! Стрелка теперь показывает направление взгляда.");
+                        alert("🧭 Компас активирован!");
                     } else {
-                        alert("⚠ Доступ к компасу запрещён. Стрелка останется на месте.");
+                        alert("⚠ Доступ к компасу запрещён.");
                     }
                 } else if (permission === 'granted') {
                     alert("🧭 Компас уже активен.");
                 } else {
-                    alert("⚠ Компас недоступен на этом устройстве.");
+                    alert("⚠ Компас недоступен.");
                 }
             };
 
@@ -1435,7 +1481,6 @@
                                     📍 Я
                                 </button>
                             )}
-                            {/* ИСПРАВЛЕНИЕ: Кнопка КОМПАС для активации датчика ориентации */}
                             <button 
                                 onClick={handleCompressClick} 
                                 className={`px-2 py-1 text-[10px] rounded border font-bold ${permission === 'granted' ? 'bg-tactical text-black border-tactical' : 'border-amber text-amber'}`}
@@ -1503,7 +1548,6 @@
                 } catch (err) {}
             }, []);
 
-            // ИСПРАВЛЕНИЕ: Маркер игрока со стрелкой в ScoutSpotTab
             useEffect(() => {
                 if (!mapRef.current || !currentGps) return;
                 const icon = createPlayerIcon(heading, currentGps.accuracy);
@@ -1682,7 +1726,6 @@
                 } catch (err) {}
             }, [testMode]);
 
-            // ИСПРАВЛЕНИЕ: Маркер игрока со стрелкой в ArtilleryTab
             useEffect(() => {
                 if (!mapRef.current || !currentGps) return;
                 const icon = createPlayerIcon(heading, currentGps.accuracy);
@@ -1798,6 +1841,117 @@
                 </div>
             );
         }
+
+        // НОВЫЙ КОМПОНЕНТ: Экран окончания раунда с музыкой
+        function MatchEndScreen({ winnerTeam, matchEndReason, scoreBlue, scoreRed, onReturnToLobby }) {
+            const audioRef = useRef(null);
+            const [isMuted, setIsMuted] = useState(false);
+            const [autoPlayFailed, setAutoPlayFailed] = useState(false);
+            
+            useEffect(() => {
+                const src = winnerTeam === 'red' ? './red_win.mp3' : './blue_win.mp3';
+                const audio = new Audio(src);
+                audio.loop = false;
+                audioRef.current = audio;
+                
+                const playPromise = audio.play();
+                if (playPromise !== undefined) {
+                    playPromise.catch(() => {
+                        setAutoPlayFailed(true);
+                        setIsMuted(true);
+                    });
+                }
+                
+                return () => {
+                    if (audioRef.current) {
+                        audioRef.current.pause();
+                        audioRef.current.currentTime = 0;
+                        audioRef.current = null;
+                    }
+                };
+            }, [winnerTeam]);
+            
+            const toggleMute = () => {
+                if (!audioRef.current) return;
+                if (isMuted) {
+                    audioRef.current.currentTime = 0;
+                    audioRef.current.play().catch(() => {});
+                    setIsMuted(false);
+                    setAutoPlayFailed(false);
+                } else {
+                    audioRef.current.pause();
+                    setIsMuted(true);
+                }
+            };
+            
+            const reasonText = {
+                'time': '⏱ ВРЕМЯ ВЫШЛО',
+                'host_end': '⏹ РАУНД ЗАВЕРШЁН КОМАНДИРОМ',
+                'lives': '💀 КОМАНДА ПОТЕРЯЛА ВСЕ ЖИЗНИ'
+            }[matchEndReason] || 'РАУНД ОКОНЧЕН';
+            
+            const winnerText = winnerTeam === 'draw' ? '⚖ НИЧЬЯ' : 
+                               winnerTeam === 'blue' ? '🏆 ПОБЕДА КОМАНДЫ СИНИХ' : 
+                               '🏆 ПОБЕДА КОМАНДЫ КРАСНЫХ';
+            
+            const winnerColor = winnerTeam === 'draw' ? 'text-amber' :
+                                winnerTeam === 'blue' ? 'text-teamBlue' : 'text-teamRed';
+            
+            return (
+                <div className="h-full w-full flex flex-col bg-black items-center justify-center text-tactical p-6 text-center overflow-y-auto">
+                    <div className="max-w-md w-full flex flex-col items-center gap-4">
+                        <div className="text-7xl mb-2 animate-pulse">🏆</div>
+                        
+                        <div className="text-sm text-amber/70 tracking-widest">{reasonText}</div>
+                        
+                        <h1 className={`text-3xl sm:text-4xl font-bold tracking-widest ${winnerColor}`}>
+                            {winnerText}
+                        </h1>
+                        
+                        <div className="w-full bg-black/60 border-2 border-khaki rounded-lg p-4 mt-2">
+                            <div className="text-xs text-amber/70 tracking-widest mb-3">ИТОГОВЫЙ СЧЁТ</div>
+                            <div className="flex items-center justify-around">
+                                <div className="flex flex-col items-center">
+                                    <div className="text-3xl mb-1">🔵</div>
+                                    <div className="text-xs text-teamBlue font-bold">СИНИЕ</div>
+                                    <div className="text-4xl font-bold text-teamBlue mt-1">{scoreBlue}</div>
+                                </div>
+                                <div className="text-3xl text-tactical/40 font-bold">:</div>
+                                <div className="flex flex-col items-center">
+                                    <div className="text-3xl mb-1">🔴</div>
+                                    <div className="text-xs text-teamRed font-bold">КРАСНЫЕ</div>
+                                    <div className="text-4xl font-bold text-teamRed mt-1">{scoreRed}</div>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <button 
+                            onClick={toggleMute} 
+                            className={`w-full px-6 py-3 font-bold rounded border-2 transition ${
+                                isMuted 
+                                    ? 'bg-black/40 border-khaki text-khaki hover:border-amber hover:text-amber' 
+                                    : 'bg-tactical border-tactical text-black hover:bg-amber hover:border-amber'
+                            }`}
+                        >
+                            {isMuted ? '🔇 ВКЛЮЧИТЬ МУЗЫКУ' : '🔊 ВЫКЛЮЧИТЬ МУЗЫКУ'}
+                        </button>
+                        
+                        {autoPlayFailed && (
+                            <div className="text-[10px] text-amber/70 text-center">
+                                ⚠ Браузер заблокировал автозапуск. Нажмите кнопку выше.
+                            </div>
+                        )}
+                        
+                        <button 
+                            onClick={onReturnToLobby} 
+                            className="w-full px-8 py-4 bg-amber text-black font-bold text-lg rounded hover:bg-amber-glow transition shadow-[0_0_20px_#ff8a1e]"
+                        >
+                            🏛️ ВЕРНУТЬСЯ В ЛОББИ
+                        </button>
+                    </div>
+                </div>
+            );
+        }
         
         function App() {
             const loadSavedState = () => {
@@ -1825,6 +1979,18 @@
             const [lifeType, setLifeType] = useState(savedState?.lifeType || 'personal');
             const [livesCount, setLivesCount] = useState(savedState?.livesCount || '3');
             const [capturePoints, setCapturePoints] = useState(savedState?.capturePoints || []);
+            
+            // НОВОЕ: Длительность раунда и время начала матча
+            const [roundDuration, setRoundDuration] = useState(savedState?.roundDuration || '15');
+            const [matchStartTime, setMatchStartTime] = useState(null);
+            const [matchEndReason, setMatchEndReason] = useState(null);
+            
+            // НОВОЕ: Счёт команды (для personal режима — по убийствам)
+            const [teamScoreBlue, setTeamScoreBlue] = useState(0);
+            const [teamScoreRed, setTeamScoreRed] = useState(0);
+            
+            // НОВОЕ: Меню раунда открыто
+            const [isRoundMenuOpen, setIsRoundMenuOpen] = useState(false);
             
             const [personalLives, setPersonalLives] = useState(savedState?.personalLives || 3);
             const [teamLivesBlue, setTeamLivesBlue] = useState(savedState?.teamLivesBlue || 20);
@@ -1872,13 +2038,13 @@
                     const stateToSave = {
                         callsign, roomCode, isHost, role, team, screen, isMatchStarted,
                         radioFormat, gameMode, lifeType, livesCount, capturePoints,
-                        personalLives, teamLivesBlue, teamLivesRed, isDead
+                        personalLives, teamLivesBlue, teamLivesRed, isDead, roundDuration
                     };
                     localStorage.setItem(STORAGE_KEY, JSON.stringify(stateToSave));
                 } else {
                     localStorage.removeItem(STORAGE_KEY);
                 }
-            }, [callsign, roomCode, isHost, role, team, screen, isMatchStarted, radioFormat, gameMode, lifeType, livesCount, capturePoints, personalLives, teamLivesBlue, teamLivesRed, isDead]);
+            }, [callsign, roomCode, isHost, role, team, screen, isMatchStarted, radioFormat, gameMode, lifeType, livesCount, capturePoints, personalLives, teamLivesBlue, teamLivesRed, isDead, roundDuration]);
 
             const latestPresenceRef = useRef({});
             useEffect(() => {
@@ -1889,10 +2055,10 @@
                     role,
                     isHost,
                     matchStarted: matchStartedRef.current,
-                    settings: { radioFormat, gameMode, lifeType, livesCount },
+                    settings: { radioFormat, gameMode, lifeType, livesCount, roundDuration },
                     capturePoints
                 };
-            }, [callsign, team, role, isHost, radioFormat, gameMode, lifeType, livesCount, capturePoints]);
+            }, [callsign, team, role, isHost, radioFormat, gameMode, lifeType, livesCount, capturePoints, roundDuration]);
 
             useEffect(() => {
                 if (roomCode) {
@@ -1912,26 +2078,142 @@
                 }
             }, [roomCode, screen]);
 
+            // НОВОЕ: Функция завершения матча
+            const endMatch = useCallback((reason) => {
+                if (winnerTeam !== null) return; // уже завершился
+                
+                let winner = 'draw';
+                let scoreBlue, scoreRed;
+                
+                if (lifeType === 'team') {
+                    scoreBlue = typeof teamLivesBlue === 'number' ? teamLivesBlue : 0;
+                    scoreRed = typeof teamLivesRed === 'number' ? teamLivesRed : 0;
+                } else {
+                    scoreBlue = teamScoreBlue;
+                    scoreRed = teamScoreRed;
+                }
+                
+                if (scoreBlue > scoreRed) winner = 'blue';
+                else if (scoreRed > scoreBlue) winner = 'red';
+                
+                setMatchEndReason(reason);
+                setWinnerTeam(winner);
+                
+                // Только Хост рассылает match_end
+                if (isHostRef.current) {
+                    api.sendEvent('match_end', { 
+                        reason, 
+                        winner, 
+                        scoreBlue, 
+                        scoreRed 
+                    });
+                }
+            }, [winnerTeam, lifeType, teamLivesBlue, teamLivesRed, teamScoreBlue, teamScoreRed]);
+
+            // НОВОЕ: Функция возврата в лобби после конца матча
+            const returnToLobby = useCallback(() => {
+                playClick();
+                
+                // Сброс состояния
+                setIsMatchStarted(false);
+                matchStartedRef.current = false;
+                setMatchStartTime(null);
+                setMatchEndReason(null);
+                setWinnerTeam(null);
+                setTeamScoreBlue(0);
+                setTeamScoreRed(0);
+                setIsRoundMenuOpen(false);
+                setIsDead(false);
+                setMarkers([]);
+                setLog([]);
+                setJamState('idle');
+                setScanState('idle');
+                setSniperCooldown(0);
+                setConcussed(false);
+                setJamming({ active: false, mode: null });
+                setCooldownUntil(0);
+                setTab('radio');
+                
+                // Сброс жизней к начальным значениям
+                const startLives = livesCount === 'inf' ? 'inf' : parseInt(livesCount);
+                setPersonalLives(startLives);
+                setTeamLivesBlue(startLives);
+                setTeamLivesRed(startLives);
+                
+                // Хост рассылает match_reset
+                if (isHostRef.current) {
+                    api.sendEvent('match_reset', {});
+                }
+                
+                setScreen('lobby');
+            }, [livesCount]);
+
             useEffect(() => {
                 const unsubStart = api.subscribe('match_start', (data) => {
                     setIsMatchStarted(true);
                     matchStartedRef.current = true;
+                    setMatchStartTime(Date.now());
                     setRadioFormat(data.settings?.radioFormat || 'map');
                     setGameMode(data.settings?.gameMode || 'tdm');
                     setLifeType(data.settings?.lifeType || 'personal');
                     setLivesCount(data.settings?.livesCount || '3');
+                    setRoundDuration(data.settings?.roundDuration || '15');
                     setCapturePoints(data.capturePoints || []);
                     const startLives = (data.settings?.livesCount === 'inf' || !data.settings?.livesCount) ? 'inf' : parseInt(data.settings.livesCount);
                     setPersonalLives(startLives);
                     setTeamLivesBlue(startLives);
                     setTeamLivesRed(startLives);
+                    setTeamScoreBlue(0);
+                    setTeamScoreRed(0);
                     setWinnerTeam(null);
+                    setMatchEndReason(null);
                     setIsDead(false);
+                    setIsRoundMenuOpen(false);
                     setScreen('battle');
                     playStartSound();
                 });
-                return () => unsubStart();
-            }, []);
+                
+                // НОВОЕ: Обработчик match_end
+                const unsubMatchEnd = api.subscribe('match_end', (data) => {
+                    setMatchEndReason(data.reason);
+                    setWinnerTeam(data.winner);
+                });
+                
+                // НОВОЕ: Обработчик match_reset
+                const unsubMatchReset = api.subscribe('match_reset', () => {
+                    setIsMatchStarted(false);
+                    matchStartedRef.current = false;
+                    setMatchStartTime(null);
+                    setMatchEndReason(null);
+                    setWinnerTeam(null);
+                    setTeamScoreBlue(0);
+                    setTeamScoreRed(0);
+                    setIsRoundMenuOpen(false);
+                    setIsDead(false);
+                    setMarkers([]);
+                    setLog([]);
+                    setJamState('idle');
+                    setScanState('idle');
+                    setSniperCooldown(0);
+                    setConcussed(false);
+                    setJamming({ active: false, mode: null });
+                    setCooldownUntil(0);
+                    setTab('radio');
+                    
+                    const startLives = livesCount === 'inf' ? 'inf' : parseInt(livesCount);
+                    setPersonalLives(startLives);
+                    setTeamLivesBlue(startLives);
+                    setTeamLivesRed(startLives);
+                    
+                    setScreen('lobby');
+                });
+                
+                return () => {
+                    unsubStart();
+                    unsubMatchEnd();
+                    unsubMatchReset();
+                };
+            }, [livesCount]);
 
             useEffect(() => {
                 const handlePlayerLeft = (e) => {
@@ -1993,6 +2275,7 @@
                     if (data.gameMode) setGameMode(data.gameMode);
                     if (data.lifeType) setLifeType(data.lifeType);
                     if (data.livesCount) setLivesCount(data.livesCount);
+                    if (data.roundDuration) setRoundDuration(data.roundDuration);
                     if (data.capturePoints) setCapturePoints(data.capturePoints);
                     if (data.openPoints !== undefined) {
                         if (data.openPoints) {
@@ -2019,9 +2302,17 @@
                 const unsubCasualty = api.subscribe('casualty', (data) => {
                     const alertMsg = { time: new Date().toTimeString().slice(0, 5), callsign: 'СИСТЕМА', text: `ПОТЕРЯ БОЙЦА! Убит игрок: ${data.callsign}`, type: 'alert', timestamp: Date.now() };
                     setLog(prev => [alertMsg, ...prev]);
-                    if (data.lifeType === 'personal' && data.callsign === callsign && data.newLives !== null) {
-                        setPersonalLives(data.newLives);
-                        setIsDead(true);
+                    if (data.lifeType === 'personal') {
+                        // В personal режиме — увеличиваем счёт противоположной команды
+                        if (data.team === 'blue') {
+                            setTeamScoreRed(prev => prev + 1);
+                        } else {
+                            setTeamScoreBlue(prev => prev + 1);
+                        }
+                        if (data.callsign === callsign && data.newLives !== null) {
+                            setPersonalLives(data.newLives);
+                            setIsDead(true);
+                        }
                     }
                 });
                 const unsubTeamLife = api.subscribe('team_life_lost', (data) => {
@@ -2029,14 +2320,12 @@
                         setTeamLivesBlue(prev => {
                             if (prev === 'inf') return 'inf';
                             const n = prev - 1;
-                            if (n === 0) setWinnerTeam('red');
                             return n;
                         });
                     } else {
                         setTeamLivesRed(prev => {
                             if (prev === 'inf') return 'inf';
                             const n = prev - 1;
-                            if (n === 0) setWinnerTeam('blue');
                             return n;
                         });
                     }
@@ -2060,6 +2349,31 @@
                     unsubJam(); 
                 };
             }, [callsign, screen, isMatchStarted]);
+
+            // НОВОЕ: Автоматическое завершение матча при 0 жизней в team режиме
+            useEffect(() => {
+                if (!isMatchStarted || winnerTeam !== null) return;
+                if (lifeType === 'team') {
+                    if (teamLivesBlue === 0 || teamLivesRed === 0) {
+                        endMatch('lives');
+                    }
+                }
+            }, [teamLivesBlue, teamLivesRed, isMatchStarted, lifeType, winnerTeam, endMatch]);
+
+            // НОВОЕ: Автоматическое завершение матча по таймеру
+            useEffect(() => {
+                if (!isMatchStarted || roundDuration === 'inf' || !matchStartTime || winnerTeam !== null) return;
+                
+                const interval = setInterval(() => {
+                    const elapsed = (Date.now() - matchStartTime) / 1000;
+                    const totalSeconds = parseInt(roundDuration) * 60;
+                    if (elapsed >= totalSeconds) {
+                        endMatch('time');
+                    }
+                }, 1000);
+                
+                return () => clearInterval(interval);
+            }, [isMatchStarted, roundDuration, matchStartTime, winnerTeam, endMatch]);
 
             useEffect(() => {
                 if (radioFormat === 'no_map' && role === 'scout') {
@@ -2125,6 +2439,13 @@
                 setScreen('login');
                 setLobbyPlayers([]);
                 setIsMatchStarted(false);
+                matchStartedRef.current = false;
+                setMatchStartTime(null);
+                setMatchEndReason(null);
+                setWinnerTeam(null);
+                setTeamScoreBlue(0);
+                setTeamScoreRed(0);
+                setIsRoundMenuOpen(false);
                 setIsDead(false);
                 setMarkers([]);
                 setRxCount(0);
@@ -2136,6 +2457,7 @@
                 if (key === 'gameMode') setGameMode(value);
                 if (key === 'lifeType') setLifeType(value);
                 if (key === 'livesCount') setLivesCount(value);
+                if (key === 'roundDuration') setRoundDuration(value);
                 if (key === 'openPoints') {
                     if (value) {
                         setPreviousScreen('lobby');
@@ -2151,14 +2473,19 @@
             const startMatch = () => {
                 setIsMatchStarted(true);
                 matchStartedRef.current = true;
-                const settings = { radioFormat, gameMode, lifeType, livesCount };
+                setMatchStartTime(Date.now());
+                const settings = { radioFormat, gameMode, lifeType, livesCount, roundDuration };
                 api.sendEvent('match_start', { settings, capturePoints }, { retain: true });
                 const startLives = livesCount === 'inf' ? 'inf' : parseInt(livesCount);
                 setPersonalLives(startLives);
                 setTeamLivesBlue(startLives);
                 setTeamLivesRed(startLives);
+                setTeamScoreBlue(0);
+                setTeamScoreRed(0);
                 setWinnerTeam(null);
+                setMatchEndReason(null);
                 setIsDead(false);
+                setIsRoundMenuOpen(false);
                 setScreen('battle');
                 playStartSound();
             };
@@ -2186,6 +2513,16 @@
                 setPreviousScreen(screen);
                 setScreen('class_selection');
                 playClick();
+            };
+
+            // НОВОЕ: Обработчик кнопки 🏛️ — меню раунда или лобби
+            const handleMenuClick = () => {
+                playClick();
+                if (isMatchStarted) {
+                    setIsRoundMenuOpen(true);
+                } else {
+                    setScreen('lobby');
+                }
             };
 
             const allTabs = [
@@ -2221,31 +2558,75 @@
                 return <PointPlacementScreen points={capturePoints} setPoints={setCapturePoints} onSave={handleSaveAndBack} />;
             }
 
-            if (screen === 'lobby') {
-                return <LobbyScreen 
-                    roomCode={roomCode} 
-                    isHost={isHost} 
-                    players={lobbyPlayers} 
-                    settings={{ radioFormat, gameMode, lifeType, livesCount }} 
-                    updateSettings={updateSettings} 
-                    startMatch={startMatch} 
-                    callsign={callsign} 
-                    team={team} 
-                    setTeam={setTeam} 
-                    role={role} 
-                    onOpenClasses={openClassSelection}
-                    onLeave={leaveRoom}
-                    rxCount={rxCount}
-                />;
+            // НОВОЕ: Экран конца матча
+            if (winnerTeam !== null && matchEndReason !== null) {
+                return (
+                    <MatchEndScreen 
+                        winnerTeam={winnerTeam} 
+                        matchEndReason={matchEndReason} 
+                        scoreBlue={lifeType === 'team' ? (teamLivesBlue === 'inf' ? '∞' : teamLivesBlue) : teamScoreBlue}
+                        scoreRed={lifeType === 'team' ? (teamLivesRed === 'inf' ? '∞' : teamLivesRed) : teamScoreRed}
+                        onReturnToLobby={returnToLobby}
+                    />
+                );
             }
 
-            if (winnerTeam) {
+            // НОВОЕ: Меню раунда во время боя
+            if (isRoundMenuOpen && isMatchStarted) {
                 return (
-                    <div className="h-full w-full flex flex-col bg-black items-center justify-center text-tactical p-6 text-center">
-                        <div className="text-6xl mb-4">🏆</div>
-                        <h1 className="text-3xl sm:text-4xl font-bold tracking-widest mb-2">ПОБЕДА КОМАНДЫ {winnerTeam === 'blue' ? 'СИНИХ' : 'КРАСНЫХ'}!</h1>
-                        <button onClick={() => { leaveRoom(); playClick(); }} className="mt-8 px-8 py-4 bg-khaki text-black font-bold rounded hover:bg-amber transition">ВЕРНУТЬСЯ НА ГЛАВНУЮ</button>
-                    </div>
+                    <LobbyScreen 
+                        roomCode={roomCode} 
+                        isHost={isHost} 
+                        players={lobbyPlayers} 
+                        settings={{ radioFormat, gameMode, lifeType, livesCount }} 
+                        updateSettings={updateSettings} 
+                        startMatch={startMatch} 
+                        callsign={callsign} 
+                        team={team} 
+                        setTeam={setTeam} 
+                        role={role} 
+                        onOpenClasses={openClassSelection}
+                        onLeave={leaveRoom}
+                        rxCount={rxCount}
+                        isInBattle={true}
+                        roundDuration={roundDuration}
+                        scoreBlue={lifeType === 'team' ? (teamLivesBlue === 'inf' ? '∞' : teamLivesBlue) : teamScoreBlue}
+                        scoreRed={lifeType === 'team' ? (teamLivesRed === 'inf' ? '∞' : teamLivesRed) : teamScoreRed}
+                        onEndMatch={(reason) => {
+                            endMatch(reason);
+                            setIsRoundMenuOpen(false);
+                        }}
+                        onResumeBattle={() => {
+                            playClick();
+                            setIsRoundMenuOpen(false);
+                        }}
+                    />
+                );
+            }
+
+            if (screen === 'lobby') {
+                return (
+                    <LobbyScreen 
+                        roomCode={roomCode} 
+                        isHost={isHost} 
+                        players={lobbyPlayers} 
+                        settings={{ radioFormat, gameMode, lifeType, livesCount }} 
+                        updateSettings={updateSettings} 
+                        startMatch={startMatch} 
+                        callsign={callsign} 
+                        team={team} 
+                        setTeam={setTeam} 
+                        role={role} 
+                        onOpenClasses={openClassSelection}
+                        onLeave={leaveRoom}
+                        rxCount={rxCount}
+                        isInBattle={false}
+                        roundDuration={roundDuration}
+                        scoreBlue={0}
+                        scoreRed={0}
+                        onEndMatch={endMatch}
+                        onResumeBattle={() => {}}
+                    />
                 );
             }
 
@@ -2273,9 +2654,12 @@
                         callsign={callsign} role={role} roles={ROLES_DATA} 
                         encKey={encKey} setEncKey={setEncKey} 
                         team={team} gameMode={gameMode} 
-                        onOpenLobby={() => setScreen('lobby')} 
+                        onOpenMenu={handleMenuClick}
                         onOpenClasses={openClassSelection} 
-                        lifeType={lifeType} personalLives={personalLives} teamLivesBlue={teamLivesBlue} teamLivesRed={teamLivesRed} 
+                        lifeType={lifeType} personalLives={personalLives} teamLivesBlue={teamLivesBlue} teamLivesRed={teamLivesRed}
+                        isMatchStarted={isMatchStarted}
+                        roundDuration={roundDuration}
+                        matchStartTime={matchStartTime}
                     />
                     <main className="flex-1 overflow-hidden relative">
                         {tab === 'radio' && <RadioTab gps={gps} mockGps={mockGps} jamming={jamming} concussed={concussed} callsign={callsign} isDead={isDead} onDie={handleDeath} externalLog={log} role={role} encKey={encKey} team={team} />}
