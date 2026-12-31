@@ -1078,20 +1078,11 @@
             const markersLayerRef = useRef(null);
             const captureMarkersRef = useRef({});
             
-            const markersRef = useRef(markers);
-            markersRef.current = markers;
-
-            // ИСПРАВЛЕНИЕ: Использование ref для избежания устаревших замыканий в обработчиках событий карты
             const teamRef = useRef(team);
             teamRef.current = team;
             
             const encKeyRef = useRef(encKey);
             encKeyRef.current = encKey;
-
-            const stateRef = useRef({ markers, role, callsign });
-            useEffect(() => {
-                stateRef.current = { markers, role, callsign };
-            }, [markers, role, callsign]);
 
             const MAX_MARKERS = (role === 'fighter' || role === 'sniper') ? 1 : 3;
             const MARKER_LIFETIME = (role === 'fighter' || role === 'sniper') ? 60 : 120;
@@ -1108,11 +1099,30 @@
             const isOnCooldown = cooldownUntil > now;
             const remainingCooldown = isOnCooldown ? Math.ceil((cooldownUntil - now) / 1000) : 0;
 
+            // ЕДИНАЯ ФУНКЦИЯ ОБНОВЛЕНИЯ МЕТOK (ИСПРАВЛЕНИЕ 2)
+            const updateMyMarkers = useCallback((newMyMarkers) => {
+                api.sendEvent('sync_markers', { 
+                    owner: callsign, 
+                    team: teamRef.current, 
+                    encKey: encKeyRef.current, 
+                    myMarkers: newMyMarkers 
+                });
+                
+                const currentTime = Date.now();
+                const validNewMarkers = newMyMarkers.filter(m => m.expiresAt > currentTime);
+                
+                setMarkers(prev => {
+                    const filtered = prev.filter(m => m.owner !== callsign);
+                    return [...filtered, ...validNewMarkers];
+                });
+            }, [callsign, setMarkers]);
+
+            // Инициализация карты
             useEffect(() => {
                 try {
                     if (typeof window.L === 'undefined') { setLeafletError(true); return; }
                     if (!mapElRef.current || mapRef.current) return;
-                    if (mapRef.current) { mapRef.current.remove(); mapRef.current = null; }
+                    
                     const map = L.map(mapElRef.current, { center: [52.0339, 113.5008], zoom: 17, zoomControl: false });
                     tileLayers.current.scheme = L.tileLayer('https://tile2.maps.2gis.com/tiles?x={x}&y={y}&z={z}&v=1', { maxZoom: 18 });
                     tileLayers.current.satellite = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19 });
@@ -1120,24 +1130,6 @@
                     mapRef.current = map;
                     
                     markersLayerRef.current = L.layerGroup().addTo(map);
-
-                    markersRef.current.forEach(m => {
-                        if (m.expiresAt > Date.now()) {
-                            const color = m.type === 'enemy' ? '#ff2a2a' : '#00ff41';
-                            const icon = L.divIcon({ 
-                                className: '', 
-                                html: `<div style="background:${color}; width:12px; height:12px; border-radius:50%; border:2px solid #000; box-shadow:0 0 8px ${color};"></div><div style="position:absolute; top:-20px; left:50%; transform:translateX(-50%); background:rgba(0,0,0,0.8); color:${color}; padding:1px 4px; border-radius:2px; font-size:9px; white-space:nowrap; border:1px solid ${color}">${m.callsign}</div>`, 
-                                iconSize: [12, 12], 
-                                iconAnchor: [6, 6] 
-                            });
-                            const layer = L.marker([m.lat, m.lng], { icon }).addTo(markersLayerRef.current);
-                            if (m.owner === callsign) {
-                                layer.on('click', () => {
-                                    removeMarker(m.id, true);
-                                });
-                            }
-                        }
-                    });
                     
                     const container = mapElRef.current;
                     const ro = new ResizeObserver(() => { if (mapRef.current) mapRef.current.invalidateSize(); });
@@ -1145,42 +1137,109 @@
                     setTimeout(() => { if (mapRef.current) mapRef.current.invalidateSize(); }, 100);
                     setTimeout(() => { if (mapRef.current) mapRef.current.invalidateSize(); }, 300);
                     setTimeout(() => { if (mapRef.current) mapRef.current.invalidateSize(); }, 600);
-                    return () => { if (container) ro.disconnect(); try { if (mapRef.current) { mapRef.current.remove(); mapRef.current = null; } } catch(e) {} };
+                    
+                    return () => { 
+                        if (container) ro.disconnect(); 
+                        try { if (mapRef.current) { mapRef.current.remove(); mapRef.current = null; } } catch(e) {} 
+                    };
                 } catch (err) { console.error("Map init error:", err); }
             }, []);
 
+            // ИСПРАВЛЕНИЕ 3: Чистая перерисовка слоя маркеров при изменении массива markers или открытии вкладки
             useEffect(() => {
-                if (tab !== 'map' || !mapRef.current) return;
-                const t = setTimeout(() => {
-                    if (!mapRef.current || !markersLayerRef.current) return;
-                    markersLayerRef.current.clearLayers();
-                    markers.forEach(m => {
-                        if (m.expiresAt > Date.now()) {
-                            const color = m.type === 'enemy' ? '#ff2a2a' : '#00ff41';
-                            const icon = L.divIcon({ 
-                                className: '', 
-                                html: `<div style="background:${color}; width:12px; height:12px; border-radius:50%; border:2px solid #000; box-shadow:0 0 8px ${color};"></div><div style="position:absolute; top:-20px; left:50%; transform:translateX(-50%); background:rgba(0,0,0,0.8); color:${color}; padding:1px 4px; border-radius:2px; font-size:9px; white-space:nowrap; border:1px solid ${color}">${m.callsign}</div>`, 
-                                iconSize: [12, 12], 
-                                iconAnchor: [6, 6] 
+                if (tab !== 'map' || !mapRef.current || !markersLayerRef.current) return;
+                
+                markersLayerRef.current.clearLayers();
+                const currentTime = Date.now();
+                
+                markers.forEach(m => {
+                    if (m.expiresAt > currentTime) {
+                        const color = m.type === 'enemy' ? '#ff2a2a' : '#00ff41';
+                        const icon = L.divIcon({ 
+                            className: '', 
+                            html: `<div style="background:${color}; width:12px; height:12px; border-radius:50%; border:2px solid #000; box-shadow:0 0 8px ${color};"></div><div style="position:absolute; top:-20px; left:50%; transform:translateX(-50%); background:rgba(0,0,0,0.8); color:${color}; padding:1px 4px; border-radius:2px; font-size:9px; white-space:nowrap; border:1px solid ${color}">${m.callsign}</div>`, 
+                            iconSize: [12, 12], 
+                            iconAnchor: [6, 6] 
+                        });
+                        const layer = L.marker([m.lat, m.lng], { icon }).addTo(markersLayerRef.current);
+                        
+                        // Разрешаем удалять только свои метки по клику
+                        if (m.owner === callsign) {
+                            layer.on('click', () => {
+                                const myCurrentMarkers = markers.filter(mk => mk.owner === callsign && mk.expiresAt > currentTime);
+                                const updatedMarkers = myCurrentMarkers.filter(mk => mk.id !== m.id);
+                                updateMyMarkers(updatedMarkers);
                             });
-                            const layer = L.marker([m.lat, m.lng], { icon }).addTo(markersLayerRef.current);
-                            if (m.owner === callsign) {
-                                layer.on('click', () => {
-                                    removeMarker(m.id, true);
-                                });
-                            }
                         }
-                    });
-                }, 200);
-                return () => clearTimeout(t);
-            }, [tab, markers, callsign]);
+                    }
+                });
+            }, [markers, tab, callsign, updateMyMarkers]);
 
+            // Обработчик клика по карте для добавления метки
+            useEffect(() => {
+                if (!mapRef.current) return;
+                
+                const handleClick = (e) => {
+                    const currentTime = Date.now();
+                    const myCurrentMarkers = markers.filter(m => m.owner === callsign && m.expiresAt > currentTime);
+                    
+                    if (isOnCooldown || myCurrentMarkers.length >= MAX_MARKERS) {
+                        playErrorSound();
+                        return;
+                    }
+                    
+                    const newMarker = { 
+                        id: crypto.randomUUID(), 
+                        lat: e.latlng.lat, 
+                        lng: e.latlng.lng, 
+                        callsign, 
+                        owner: callsign, 
+                        type: 'ally', 
+                        createdAt: currentTime, 
+                        expiresAt: currentTime + (MARKER_LIFETIME * 1000), 
+                        encKey: encKeyRef.current, 
+                        team: teamRef.current
+                    };
+                    
+                    const updatedMarkers = [...myCurrentMarkers, newMarker];
+                    updateMyMarkers(updatedMarkers);
+                    
+                    let newCooldownSeconds = 0;
+                    if (role === 'fighter' || role === 'sniper') {
+                        newCooldownSeconds = 15;
+                    } else if (updatedMarkers.length >= 3) {
+                        newCooldownSeconds = 10;
+                    }
+                    
+                    if (newCooldownSeconds > 0) {
+                        setCooldownUntil(Date.now() + (newCooldownSeconds * 1000));
+                    }
+                };
+                
+                mapRef.current.on('click', handleClick);
+                return () => {
+                    if (mapRef.current) mapRef.current.off('click', handleClick);
+                };
+            }, [mapRef.current, isOnCooldown, markers, callsign, role, updateMyMarkers, setCooldownUntil]);
+
+            // Переключение слоев карты
+            useEffect(() => {
+                if (!mapRef.current) return;
+                try {
+                    mapRef.current.removeLayer(tileLayers.current[mapLayer === 'satellite' ? 'scheme' : 'satellite']);
+                    tileLayers.current[mapLayer].addTo(mapRef.current);
+                    setTimeout(() => { if (mapRef.current) mapRef.current.invalidateSize(); }, 200);
+                } catch (err) {}
+            }, [mapLayer]);
+
+            // Центрирование на игроке
             useEffect(() => {
                 if (mapRef.current && currentGps) {
                     mapRef.current.setView([currentGps.lat, currentGps.lng], 17);
                 }
             }, [currentGps]);
 
+            // Отрисовка точек захвата
             useEffect(() => {
                 if (!mapRef.current) return;
                 Object.values(captureMarkersRef.current).forEach(m => mapRef.current.removeLayer(m));
@@ -1195,69 +1254,6 @@
                     });
                 }
             }, [gameMode, capturePoints, mapRef.current]);
-
-            useEffect(() => {
-                if (!mapRef.current) return;
-                try {
-                    mapRef.current.removeLayer(tileLayers.current[mapLayer === 'satellite' ? 'scheme' : 'satellite']);
-                    tileLayers.current[mapLayer].addTo(mapRef.current);
-                    setTimeout(() => { if (mapRef.current) mapRef.current.invalidateSize(); }, 200);
-                } catch (err) {}
-            }, [mapLayer]);
-
-            // ИСПРАВЛЕНИЕ: Функция удаления теперь всегда берёт свежие team и encKey из ref
-            const removeMarker = (id, isMine) => {
-                if (!isMine) return;
-                setMarkers(prev => {
-                    const newList = prev.filter(m => m.id !== id);
-                    api.sendEvent('sync_markers', { action: 'remove', markerId: id, team: teamRef.current, encKey: encKeyRef.current });
-                    return newList;
-                });
-            };
-
-            useEffect(() => {
-                if (mapRef.current) {
-                    mapRef.current.on('click', (e) => {
-                        const state = stateRef.current;
-                        const maxM = (state.role === 'scout' || state.role === 'radio') ? 3 : 1;
-                        const myCount = state.markers.filter(m => m.owner === state.callsign && m.expiresAt > Date.now()).length;
-                        
-                        if (isOnCooldown || myCount >= maxM) {
-                            playErrorSound();
-                            return;
-                        }
-                        
-                        const newMarker = { 
-                            id: crypto.randomUUID(), 
-                            lat: e.latlng.lat, 
-                            lng: e.latlng.lng, 
-                            callsign: state.callsign, 
-                            owner: state.callsign, 
-                            type: 'ally', 
-                            createdAt: Date.now(), 
-                            expiresAt: Date.now() + (MARKER_LIFETIME * 1000), 
-                            encKey: encKeyRef.current, 
-                            team: teamRef.current
-                        };
-                        
-                        const newMarkersList = [...state.markers, newMarker];
-                        setMarkers(newMarkersList);
-                        
-                        let newCooldownSeconds = 0;
-                        if (state.role === 'fighter' || state.role === 'sniper') {
-                            newCooldownSeconds = 15;
-                        } else if (myCount + 1 >= 3) {
-                            newCooldownSeconds = 10;
-                        }
-                        
-                        if (newCooldownSeconds > 0) {
-                            setCooldownUntil(Date.now() + (newCooldownSeconds * 1000));
-                        }
-                        
-                        api.sendEvent('sync_markers', { team: teamRef.current, markers: newMarkersList, encKey: encKeyRef.current });
-                    });
-                }
-            }, [mapRef.current, isOnCooldown]);
 
             const coords = currentGps ? `${currentGps.lat.toFixed(5)}, ${currentGps.lng.toFixed(5)}` : 'НЕТ GPS';
             const grid = currentGps ? getGridSquare(currentGps.lat, currentGps.lng) : '--';
@@ -1286,13 +1282,16 @@
                             <div className="absolute top-2 left-2 z-[400] bg-black/70 text-[10px] text-tactical px-2 py-1 rounded border border-khaki pointer-events-none">МЕТКИ: {myCount} / {MAX_MARKERS} {isOnCooldown && `(CD: ${remainingCooldown}с)`}</div>
                         </div>
                     )}
-                    <button onClick={() => { 
-                        playClick(); 
-                        markers.filter(m => m.owner === callsign).forEach(m => {
-                            api.sendEvent('sync_markers', { action: 'remove', markerId: m.id, team: teamRef.current, encKey: encKeyRef.current });
-                        });
-                        setMarkers(prev => prev.filter(m => m.owner !== callsign)); 
-                    }} disabled={myCount === 0} className="py-2 bg-black/40 border border-blood text-blood text-xs font-bold rounded disabled:opacity-30 active:bg-blood active:text-black transition">УБРАТЬ МОИ МЕТКИ</button>
+                    <button 
+                        onClick={() => { 
+                            playClick(); 
+                            updateMyMarkers([]); // ИСПРАВЛЕНИЕ 2: Отправка пустого массива удаляет все метки игрока у всех
+                        }} 
+                        disabled={myCount === 0} 
+                        className="py-2 bg-black/40 border border-blood text-blood text-xs font-bold rounded disabled:opacity-30 active:bg-blood active:text-black transition"
+                    >
+                        УБРАТЬ МОИ МЕТКИ
+                    </button>
                 </div>
             );
         }
@@ -1597,6 +1596,8 @@
             const [winnerTeam, setWinnerTeam] = useState(null);
             
             const [lobbyPlayers, setLobbyPlayers] = useState([]);
+            
+            // ИСПРАВЛЕНИЕ 1: Массив markers хранится только в App
             const [markers, setMarkers] = useState([]);
             
             const [cooldownUntil, setCooldownUntil] = useState(0);
@@ -1769,24 +1770,17 @@
                     }
                 });
                 
-                // ИСПРАВЛЕНИЕ: Надёжная синхронизация удаления меток с проверкой encKey
+                // ИСПРАВЛЕНИЕ 2: Чистая синхронизация меток. Заменяем все старые метки owner на новые myMarkers
                 const unsubMarkers = api.subscribe('sync_markers', (data) => {
                     if (data.team !== teamRef.current) return;
                     if (data.encKey !== encKeyRef.current) return;
                     
-                    if (data.action === 'remove') {
-                        setMarkers(prev => prev.filter(m => m.id !== data.markerId));
-                    } else if (data.markers) {
-                        setMarkers(prev => {
-                            const merged = [...prev];
-                            data.markers.forEach(m => {
-                                if (!merged.find(existing => existing.id === m.id)) {
-                                    merged.push(m);
-                                }
-                            });
-                            return merged.filter(m => m.expiresAt > Date.now());
-                        });
-                    }
+                    setMarkers(prev => {
+                        const filtered = prev.filter(m => m.owner !== data.owner);
+                        const now = Date.now();
+                        const validNewMarkers = (data.myMarkers || []).filter(m => m.expiresAt > now);
+                        return [...filtered, ...validNewMarkers];
+                    });
                 });
 
                 const unsubCasualty = api.subscribe('casualty', (data) => {
