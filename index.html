@@ -117,6 +117,12 @@
             font-size: 14px;
             backdrop-filter: blur(2px);
         }
+        
+        /* ИСПРАВЛЕНИЕ: Плавный поворот стрелки игрока */
+        .player-marker-rotator {
+            transition: transform 0.25s ease-out;
+            transform-origin: center center;
+        }
     </style>
 </head>
 <body class="bg-hull text-tactical font-mono">
@@ -509,18 +515,112 @@
             } catch (err) { return '--'; }
         }
         
+        // ИСПРАВЛЕНИЕ: Плавный GPS с фильтром грубых данных
         function useGPS() {
             const [pos, setPos] = useState(null);
+            const bestAccuracyRef = useRef(Infinity);
+            
             useEffect(() => {
                 if (!navigator.geolocation) return;
                 const id = navigator.geolocation.watchPosition(
-                    (p) => setPos({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy }),
+                    (p) => {
+                        const newAccuracy = p.coords.accuracy;
+                        // Фильтр: не обновляем, если новая точка сильно хуже лучшей известной
+                        if (newAccuracy > 80 && bestAccuracyRef.current < 80) {
+                            return;
+                        }
+                        if (newAccuracy < bestAccuracyRef.current) {
+                            bestAccuracyRef.current = newAccuracy;
+                        }
+                        setPos({ 
+                            lat: p.coords.latitude, 
+                            lng: p.coords.longitude, 
+                            accuracy: newAccuracy 
+                        });
+                    },
                     (err) => console.warn('GPS error', err),
-                    { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 }
+                    { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
                 );
                 return () => navigator.geolocation.clearWatch(id);
             }, []);
             return pos;
+        }
+
+        // ИСПРАВЛЕНИЕ: Хук для получения азимута (направления взгляда) с датчика ориентации
+        function useHeading() {
+            const [heading, setHeading] = useState(null);
+            const [permission, setPermission] = useState('unknown'); // unknown | granted | denied | prompt
+            
+            useEffect(() => {
+                const handler = (e) => {
+                    let h = null;
+                    // iOS Safari
+                    if (e.webkitCompassHeading !== undefined && e.webkitCompassHeading !== null) {
+                        h = e.webkitCompassHeading;
+                    } 
+                    // Android / стандарт
+                    else if (e.alpha !== null) {
+                        // absolute (если есть) или обычный
+                        if (e.absolute) {
+                            h = (360 - e.alpha) % 360;
+                        } else {
+                            h = (360 - e.alpha) % 360;
+                        }
+                    }
+                    if (h !== null && !isNaN(h)) {
+                        setHeading(h);
+                    }
+                };
+                
+                // Определяем, нужно ли разрешение (iOS 13+)
+                if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+                    setPermission('prompt');
+                } else if (typeof DeviceOrientationEvent !== 'undefined') {
+                    // Android и другие — просто подписываемся
+                    window.addEventListener('deviceorientation', handler, true);
+                    window.addEventListener('deviceorientationabsolute', handler, true);
+                    setPermission('granted');
+                    return () => {
+                        window.removeEventListener('deviceorientation', handler, true);
+                        window.removeEventListener('deviceorientationabsolute', handler, true);
+                    };
+                } else {
+                    setPermission('denied');
+                }
+            }, []);
+            
+            const requestPermission = useCallback(async () => {
+                if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+                    try {
+                        const result = await DeviceOrientationEvent.requestPermission();
+                        if (result === 'granted') {
+                            setPermission('granted');
+                            const handler = (e) => {
+                                let h = null;
+                                if (e.webkitCompassHeading !== undefined && e.webkitCompassHeading !== null) {
+                                    h = e.webkitCompassHeading;
+                                } else if (e.alpha !== null) {
+                                    h = (360 - e.alpha) % 360;
+                                }
+                                if (h !== null && !isNaN(h)) setHeading(h);
+                            };
+                            window.addEventListener('deviceorientation', handler, true);
+                            window.addEventListener('deviceorientationabsolute', handler, true);
+                            return true;
+                        } else {
+                            setPermission('denied');
+                            return false;
+                        }
+                    } catch (err) {
+                        console.warn("Heading permission error:", err);
+                        setPermission('denied');
+                        return false;
+                    }
+                }
+                return false;
+            }, []);
+            
+            return { heading, permission, requestPermission };
         }
 
         const formatTime = (seconds) => {
@@ -540,6 +640,29 @@
             { id: 'sniper', label: 'СНАЙПЕР', icon: '🎯', desc: 'Рация, 1 метка, «Прицел» для тихих устранений (КД 30 сек).' },
             { id: 'radio', label: 'РАДИСТ', icon: '📡', desc: 'Рация, 3 метки, «РЭБ / Перехват» (4 мин), «Артиллерия».' }
         ];
+
+        // ИСПРАВЛЕНИЕ: Фабрика для создания маркера игрока со стрелкой направления
+        function createPlayerIcon(heading, accuracy) {
+            const rotation = (heading !== null && heading !== undefined) ? heading : 0;
+            const accuracyRadius = Math.max(15, Math.min(accuracy || 20, 100));
+            
+            const html = `
+                <div style="position: relative; width: 60px; height: 60px; pointer-events: none;">
+                    <div style="position: absolute; top: 50%; left: 50%; width: ${accuracyRadius * 2}px; height: ${accuracyRadius * 2}px; border-radius: 50%; background: rgba(59, 130, 246, 0.15); border: 2px solid rgba(59, 130, 246, 0.4); transform: translate(-50%, -50%);"></div>
+                    <div class="player-marker-rotator" style="position: absolute; top: 50%; left: 50%; width: 40px; height: 40px; transform: translate(-50%, -50%) rotate(${rotation}deg);">
+                        <svg width="40" height="40" viewBox="0 0 40 40" style="overflow: visible;">
+                            <polygon points="20,4 28,28 20,22 12,28" fill="#3b82f6" stroke="#ffffff" stroke-width="2" stroke-linejoin="round" style="filter: drop-shadow(0 0 6px rgba(59, 130, 246, 0.8));"/>
+                        </svg>
+                    </div>
+                </div>
+            `;
+            return L.divIcon({
+                className: '',
+                html: html,
+                iconSize: [60, 60],
+                iconAnchor: [30, 30]
+            });
+        }
 
         function LoginScreen({ callsign, setCallsign, onJoin, onCreate }) {
             const [codeInput, setCodeInput] = useState('');
@@ -1078,6 +1201,13 @@
             const markersLayerRef = useRef(null);
             const captureMarkersRef = useRef({});
             
+            // ИСПРАВЛЕНИЕ: Ссылки на маркер игрока и его первый GPS-фикс
+            const playerMarkerRef = useRef(null);
+            const isFirstGpsFixRef = useRef(true);
+            
+            // ИСПРАВЛЕНИЕ: Получаем азимут с датчика ориентации
+            const { heading, permission, requestPermission } = useHeading();
+            
             const teamRef = useRef(team);
             teamRef.current = team;
             
@@ -1099,7 +1229,6 @@
             const isOnCooldown = cooldownUntil > now;
             const remainingCooldown = isOnCooldown ? Math.ceil((cooldownUntil - now) / 1000) : 0;
 
-            // ЕДИНАЯ ФУНКЦИЯ ОБНОВЛЕНИЯ МЕТOK (ИСПРАВЛЕНИЕ 2)
             const updateMyMarkers = useCallback((newMyMarkers) => {
                 api.sendEvent('sync_markers', { 
                     owner: callsign, 
@@ -1145,7 +1274,30 @@
                 } catch (err) { console.error("Map init error:", err); }
             }, []);
 
-            // ИСПРАВЛЕНИЕ 3: Чистая перерисовка слоя маркеров при изменении массива markers или открытии вкладки
+            // ИСПРАВЛЕНИЕ: Отрисовка маркера игрока со стрелкой (обновляется при изменении GPS и азимута)
+            useEffect(() => {
+                if (!mapRef.current || !currentGps) return;
+                
+                const icon = createPlayerIcon(heading, currentGps.accuracy);
+                
+                if (!playerMarkerRef.current) {
+                    playerMarkerRef.current = L.marker([currentGps.lat, currentGps.lng], { 
+                        icon, 
+                        zIndexOffset: 1000 
+                    }).addTo(mapRef.current);
+                    
+                    // ИСПРАВЛЕНИЕ: Центрируем карту только при ПЕРВОМ получении GPS
+                    if (isFirstGpsFixRef.current) {
+                        mapRef.current.setView([currentGps.lat, currentGps.lng], 17);
+                        isFirstGpsFixRef.current = false;
+                    }
+                } else {
+                    playerMarkerRef.current.setLatLng([currentGps.lat, currentGps.lng]);
+                    playerMarkerRef.current.setIcon(icon);
+                }
+            }, [currentGps?.lat, currentGps?.lng, currentGps?.accuracy, heading]);
+
+            // Перерисовка меток союзников
             useEffect(() => {
                 if (tab !== 'map' || !mapRef.current || !markersLayerRef.current) return;
                 
@@ -1163,7 +1315,6 @@
                         });
                         const layer = L.marker([m.lat, m.lng], { icon }).addTo(markersLayerRef.current);
                         
-                        // Разрешаем удалять только свои метки по клику
                         if (m.owner === callsign) {
                             layer.on('click', () => {
                                 const myCurrentMarkers = markers.filter(mk => mk.owner === callsign && mk.expiresAt > currentTime);
@@ -1232,13 +1383,6 @@
                 } catch (err) {}
             }, [mapLayer]);
 
-            // Центрирование на игроке
-            useEffect(() => {
-                if (mapRef.current && currentGps) {
-                    mapRef.current.setView([currentGps.lat, currentGps.lng], 17);
-                }
-            }, [currentGps]);
-
             // Отрисовка точек захвата
             useEffect(() => {
                 if (!mapRef.current) return;
@@ -1259,6 +1403,23 @@
             const grid = currentGps ? getGridSquare(currentGps.lat, currentGps.lng) : '--';
             const myCount = markers.filter(m => m.owner === callsign && m.expiresAt > Date.now()).length;
 
+            // ИСПРАВЛЕНИЕ: Обработчик кнопки КОМПАС (запрос разрешения на iOS)
+            const handleCompressClick = async () => {
+                playClick();
+                if (permission === 'prompt') {
+                    const granted = await requestPermission();
+                    if (granted) {
+                        alert("🧭 Компас активирован! Стрелка теперь показывает направление взгляда.");
+                    } else {
+                        alert("⚠ Доступ к компасу запрещён. Стрелка останется на месте.");
+                    }
+                } else if (permission === 'granted') {
+                    alert("🧭 Компас уже активен.");
+                } else {
+                    alert("⚠ Компас недоступен на этом устройстве.");
+                }
+            };
+
             return (
                 <div className="h-full flex flex-col p-2 gap-2">
                     <div className="flex gap-2 items-center justify-between bg-black/40 p-2 rounded border border-khaki">
@@ -1267,10 +1428,21 @@
                             <button onClick={() => { playClick(); setMapLayer('scheme'); }} className={`px-2 py-1 text-[10px] rounded border ${mapLayer === 'scheme' ? 'bg-amber text-black border-amber' : 'border-khaki text-tactical'}`}>СХЕМА</button>
                             <button onClick={() => { playClick(); setMapLayer('satellite'); }} className={`px-2 py-1 text-[10px] rounded border ${mapLayer === 'satellite' ? 'bg-amber text-black border-amber' : 'border-khaki text-tactical'}`}>СПУТНИК</button>
                             {currentGps && (
-                                <button onClick={() => { if (mapRef.current) mapRef.current.setView([currentGps.lat, currentGps.lng], 17); }} className="px-2 py-1 text-[10px] rounded border bg-amber text-black border-amber font-bold">
+                                <button onClick={() => { 
+                                    playClick(); 
+                                    if (mapRef.current) mapRef.current.setView([currentGps.lat, currentGps.lng], 17); 
+                                }} className="px-2 py-1 text-[10px] rounded border bg-amber text-black border-amber font-bold">
                                     📍 Я
                                 </button>
                             )}
+                            {/* ИСПРАВЛЕНИЕ: Кнопка КОМПАС для активации датчика ориентации */}
+                            <button 
+                                onClick={handleCompressClick} 
+                                className={`px-2 py-1 text-[10px] rounded border font-bold ${permission === 'granted' ? 'bg-tactical text-black border-tactical' : 'border-amber text-amber'}`}
+                                title="Активировать компас"
+                            >
+                                🧭
+                            </button>
                         </div>
                     </div>
                     {leafletError ? (
@@ -1285,7 +1457,7 @@
                     <button 
                         onClick={() => { 
                             playClick(); 
-                            updateMyMarkers([]); // ИСПРАВЛЕНИЕ 2: Отправка пустого массива удаляет все метки игрока у всех
+                            updateMyMarkers([]);
                         }} 
                         disabled={myCount === 0} 
                         className="py-2 bg-black/40 border border-blood text-blood text-xs font-bold rounded disabled:opacity-30 active:bg-blood active:text-black transition"
@@ -1300,9 +1472,12 @@
             const mapRef = useRef(null);
             const mapElRef = useRef(null);
             const scanCircleRef = useRef(null);
+            const playerMarkerRef = useRef(null);
+            const isFirstGpsFixRef = useRef(true);
             const [scanTarget, setScanTarget] = useState(null);
             const [cooldown, setCooldown] = useState(0);
             const [leafletError, setLeafletError] = useState(false);
+            const { heading, permission, requestPermission } = useHeading();
             const currentGps = mockGps || gps;
 
             useEffect(() => {
@@ -1328,11 +1503,21 @@
                 } catch (err) {}
             }, []);
 
+            // ИСПРАВЛЕНИЕ: Маркер игрока со стрелкой в ScoutSpotTab
             useEffect(() => {
-                if (mapRef.current && currentGps) {
-                    mapRef.current.setView([currentGps.lat, currentGps.lng], 17);
+                if (!mapRef.current || !currentGps) return;
+                const icon = createPlayerIcon(heading, currentGps.accuracy);
+                if (!playerMarkerRef.current) {
+                    playerMarkerRef.current = L.marker([currentGps.lat, currentGps.lng], { icon, zIndexOffset: 1000 }).addTo(mapRef.current);
+                    if (isFirstGpsFixRef.current) {
+                        mapRef.current.setView([currentGps.lat, currentGps.lng], 17);
+                        isFirstGpsFixRef.current = false;
+                    }
+                } else {
+                    playerMarkerRef.current.setLatLng([currentGps.lat, currentGps.lng]);
+                    playerMarkerRef.current.setIcon(icon);
                 }
-            }, [currentGps]);
+            }, [currentGps?.lat, currentGps?.lng, currentGps?.accuracy, heading]);
 
             useEffect(() => {
                 if (cooldown > 0) {
@@ -1355,6 +1540,19 @@
                 }
             };
 
+            const handleCompressClick = async () => {
+                playClick();
+                if (permission === 'prompt') {
+                    const granted = await requestPermission();
+                    if (granted) alert("🧭 Компас активирован!");
+                    else alert("⚠ Доступ к компасу запрещён.");
+                } else if (permission === 'granted') {
+                    alert("🧭 Компас уже активен.");
+                } else {
+                    alert("⚠ Компас недоступен.");
+                }
+            };
+
             return (
                 <div className="h-full flex flex-col p-3 gap-3">
                     <div className="bg-blood/20 border border-blood text-blood text-[11px] p-2 rounded text-center font-bold">ПРАВИЛО: Используйте сканер только после визуального обнаружения врага глазами или в бинокль!</div>
@@ -1364,6 +1562,12 @@
                         <div className="flex-1 min-h-[300px] rounded-lg border-2 border-amber overflow-hidden relative bg-black">
                             <div ref={mapElRef} style={{ height: '100%', width: '100%', display: 'block', position: 'relative' }} className="z-10" />
                             <div className="absolute top-2 left-2 z-[400] bg-black/70 text-[10px] text-amber px-2 py-1 rounded border border-amber pointer-events-none">РАДИУС СКАНИРОВАНИЯ: 25 м</div>
+                            <button 
+                                onClick={handleCompressClick} 
+                                className={`absolute top-2 right-2 z-[400] px-2 py-1 text-[10px] rounded border font-bold ${permission === 'granted' ? 'bg-tactical text-black border-tactical' : 'bg-amber text-black border-amber'}`}
+                            >
+                                🧭 КОМПАС
+                            </button>
                         </div>
                     )}
                     <div className="grid grid-cols-2 gap-2">
@@ -1451,8 +1655,11 @@
             const [cooldown, setCooldown] = useState(0);
             const [testMode, setTestMode] = useState(false);
             const circleRef = useRef(null);
+            const playerMarkerRef = useRef(null);
+            const isFirstGpsFixRef = useRef(true);
             const [epicenterAlert, setEpicenterAlert] = useState(null);
             const [leafletError, setLeafletError] = useState(false);
+            const { heading, permission, requestPermission } = useHeading();
             const STRIKES = { mortar: { label: 'Миномёт', radius: 12, eta: 10, icon: '🎯' }, howitzer: { label: 'Гаубица', radius: 20, eta: 15, icon: '💥' }, volley: { label: 'Залп', radius: 35, eta: 25, icon: '☄️' } };
             const currentGps = mockGps || gps;
             
@@ -1475,11 +1682,21 @@
                 } catch (err) {}
             }, [testMode]);
 
+            // ИСПРАВЛЕНИЕ: Маркер игрока со стрелкой в ArtilleryTab
             useEffect(() => {
-                if (mapRef.current && currentGps) {
-                    mapRef.current.setView([currentGps.lat, currentGps.lng], 17);
+                if (!mapRef.current || !currentGps) return;
+                const icon = createPlayerIcon(heading, currentGps.accuracy);
+                if (!playerMarkerRef.current) {
+                    playerMarkerRef.current = L.marker([currentGps.lat, currentGps.lng], { icon, zIndexOffset: 1000 }).addTo(mapRef.current);
+                    if (isFirstGpsFixRef.current) {
+                        mapRef.current.setView([currentGps.lat, currentGps.lng], 17);
+                        isFirstGpsFixRef.current = false;
+                    }
+                } else {
+                    playerMarkerRef.current.setLatLng([currentGps.lat, currentGps.lng]);
+                    playerMarkerRef.current.setIcon(icon);
                 }
-            }, [currentGps]);
+            }, [currentGps?.lat, currentGps?.lng, currentGps?.accuracy, heading]);
             
             useEffect(() => {
                 if (!countdown) return;
@@ -1529,6 +1746,19 @@
                     const cd = setInterval(() => setCooldown((c) => { if (c <= 1) { clearInterval(cd); return 0; } return c - 1; }), 1000);
                 } catch (err) {}
             };
+
+            const handleCompressClick = async () => {
+                playClick();
+                if (permission === 'prompt') {
+                    const granted = await requestPermission();
+                    if (granted) alert("🧭 Компас активирован!");
+                    else alert("⚠ Доступ к компасу запрещён.");
+                } else if (permission === 'granted') {
+                    alert("🧭 Компас уже активен.");
+                } else {
+                    alert("⚠ Компас недоступен.");
+                }
+            };
             
             return (
                 <div className="h-full flex flex-col p-2 gap-2 relative">
@@ -1547,6 +1777,12 @@
                             <div ref={mapElRef} style={{ height: '100%', width: '100%', display: 'block', position: 'relative' }} className="z-10" />
                             {!currentGps && !testMode && <div className="absolute top-2 left-2 right-2 bg-blood/80 text-white text-xs p-2 rounded text-center z-20">GPS не получен</div>}
                             <button onClick={() => { playClick(); setTestMode((t) => !t); }} className="absolute top-2 right-2 z-20 bg-amber text-black text-[10px] px-2 py-1 rounded font-bold">{testMode ? 'GPS: ТЕСТ' : 'ТЕСТ GPS'}</button>
+                            <button 
+                                onClick={handleCompressClick} 
+                                className={`absolute top-12 right-2 z-20 px-2 py-1 text-[10px] rounded border font-bold ${permission === 'granted' ? 'bg-tactical text-black border-tactical' : 'bg-amber text-black border-amber'}`}
+                            >
+                                🧭 КОМПАС
+                            </button>
                             {target && (<div className="absolute bottom-2 left-2 right-2 z-20 bg-black/80 text-amber text-xs p-2 rounded border border-amber">Цель: {target.lat.toFixed(5)}, {target.lng.toFixed(5)} {currentGps && `• ${haversine(currentGps, target).toFixed(0)} м от вас`}</div>)}
                         </div>
                     )}
@@ -1596,8 +1832,6 @@
             const [winnerTeam, setWinnerTeam] = useState(null);
             
             const [lobbyPlayers, setLobbyPlayers] = useState([]);
-            
-            // ИСПРАВЛЕНИЕ 1: Массив markers хранится только в App
             const [markers, setMarkers] = useState([]);
             
             const [cooldownUntil, setCooldownUntil] = useState(0);
@@ -1770,7 +2004,6 @@
                     }
                 });
                 
-                // ИСПРАВЛЕНИЕ 2: Чистая синхронизация меток. Заменяем все старые метки owner на новые myMarkers
                 const unsubMarkers = api.subscribe('sync_markers', (data) => {
                     if (data.team !== teamRef.current) return;
                     if (data.encKey !== encKeyRef.current) return;
