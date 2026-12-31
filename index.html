@@ -125,7 +125,6 @@
     <script type="text/babel">
         const { useState, useEffect, useRef, useCallback, useMemo } = React;
         
-        // ===== ИСПРАВЛЕНИЕ: Уникальный ID сессии для MQTT =====
         const getSessionId = () => {
             let id = sessionStorage.getItem('tactical_session_id');
             if (!id) {
@@ -247,7 +246,6 @@
 
         api.init();
 
-        // ===== LIB: Audio Engine =====
         let audioCtx = null;
         let masterGain = null;
         
@@ -488,7 +486,6 @@
             }
         }
         
-        // ===== LIB: GPS & Math =====
         function haversine(a, b) {
             try {
                 if (!a || !b || a.lat == null || a.lng == null || b.lat == null || b.lng == null) return Infinity;
@@ -544,8 +541,6 @@
             { id: 'radio', label: 'РАДИСТ', icon: '📡', desc: 'Рация, 3 метки, «РЭБ / Перехват» (4 мин), «Артиллерия».' }
         ];
 
-        // ===== COMPONENTS =====
-        
         function LoginScreen({ callsign, setCallsign, onJoin, onCreate }) {
             const [codeInput, setCodeInput] = useState('');
             return (
@@ -1074,7 +1069,6 @@
 
         window.scanStateGlobal = 'idle';
 
-        // ===== ИСПРАВЛЕНИЕ: MapTab с корректным КД, удалением меток и спутниковым слоем =====
         function MapTab({ tab, role, gps, mockGps, encKey, callsign, team, gameMode, capturePoints, markers, setMarkers, cooldownUntil, setCooldownUntil }) {
             const mapRef = useRef(null);
             const mapElRef = useRef(null);
@@ -1087,8 +1081,12 @@
             const markersRef = useRef(markers);
             markersRef.current = markers;
 
+            // ИСПРАВЛЕНИЕ: Использование ref для избежания устаревших замыканий в обработчиках событий карты
             const teamRef = useRef(team);
             teamRef.current = team;
+            
+            const encKeyRef = useRef(encKey);
+            encKeyRef.current = encKey;
 
             const stateRef = useRef({ markers, role, callsign });
             useEffect(() => {
@@ -1099,7 +1097,6 @@
             const MARKER_LIFETIME = (role === 'fighter' || role === 'sniper') ? 60 : 120;
             const currentGps = mockGps || gps;
 
-            // ИСПРАВЛЕНИЕ 1: Тикер для обновления оставшегося времени КД в UI
             const [now, setNow] = useState(Date.now());
             useEffect(() => {
                 if (cooldownUntil > Date.now()) {
@@ -1118,7 +1115,6 @@
                     if (mapRef.current) { mapRef.current.remove(); mapRef.current = null; }
                     const map = L.map(mapElRef.current, { center: [52.0339, 113.5008], zoom: 17, zoomControl: false });
                     tileLayers.current.scheme = L.tileLayer('https://tile2.maps.2gis.com/tiles?x={x}&y={y}&z={z}&v=1', { maxZoom: 18 });
-                    // ИСПРАВЛЕНИЕ 3: Бесплатный спутниковый слой Esri без API-ключа
                     tileLayers.current.satellite = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19 });
                     tileLayers.current[mapLayer].addTo(map);
                     mapRef.current = map;
@@ -1209,12 +1205,12 @@
                 } catch (err) {}
             }, [mapLayer]);
 
-            // ИСПРАВЛЕНИЕ 2: Корректное удаление меток с отправкой MQTT-события
+            // ИСПРАВЛЕНИЕ: Функция удаления теперь всегда берёт свежие team и encKey из ref
             const removeMarker = (id, isMine) => {
                 if (!isMine) return;
                 setMarkers(prev => {
                     const newList = prev.filter(m => m.id !== id);
-                    api.sendEvent('sync_markers', { action: 'remove', markerId: id, team: teamRef.current, encKey });
+                    api.sendEvent('sync_markers', { action: 'remove', markerId: id, team: teamRef.current, encKey: encKeyRef.current });
                     return newList;
                 });
             };
@@ -1226,7 +1222,6 @@
                         const maxM = (state.role === 'scout' || state.role === 'radio') ? 3 : 1;
                         const myCount = state.markers.filter(m => m.owner === state.callsign && m.expiresAt > Date.now()).length;
                         
-                        // ИСПРАВЛЕНИЕ 1: Проверка isOnCooldown вместо локального состояния
                         if (isOnCooldown || myCount >= maxM) {
                             playErrorSound();
                             return;
@@ -1241,7 +1236,7 @@
                             type: 'ally', 
                             createdAt: Date.now(), 
                             expiresAt: Date.now() + (MARKER_LIFETIME * 1000), 
-                            encKey, 
+                            encKey: encKeyRef.current, 
                             team: teamRef.current
                         };
                         
@@ -1255,12 +1250,11 @@
                             newCooldownSeconds = 10;
                         }
                         
-                        // ИСПРАВЛЕНИЕ 1: Сохранение времени окончания КД в App
                         if (newCooldownSeconds > 0) {
                             setCooldownUntil(Date.now() + (newCooldownSeconds * 1000));
                         }
                         
-                        api.sendEvent('sync_markers', { team: teamRef.current, markers: newMarkersList });
+                        api.sendEvent('sync_markers', { team: teamRef.current, markers: newMarkersList, encKey: encKeyRef.current });
                     });
                 }
             }, [mapRef.current, isOnCooldown]);
@@ -1294,9 +1288,8 @@
                     )}
                     <button onClick={() => { 
                         playClick(); 
-                        // ИСПРАВЛЕНИЕ 2: Массовое удаление с отправкой событий для каждой метки
                         markers.filter(m => m.owner === callsign).forEach(m => {
-                            api.sendEvent('sync_markers', { action: 'remove', markerId: m.id, team: teamRef.current, encKey });
+                            api.sendEvent('sync_markers', { action: 'remove', markerId: m.id, team: teamRef.current, encKey: encKeyRef.current });
                         });
                         setMarkers(prev => prev.filter(m => m.owner !== callsign)); 
                     }} disabled={myCount === 0} className="py-2 bg-black/40 border border-blood text-blood text-xs font-bold rounded disabled:opacity-30 active:bg-blood active:text-black transition">УБРАТЬ МОИ МЕТКИ</button>
@@ -1571,7 +1564,6 @@
             );
         }
         
-        // ===== MAIN APP =====
         function App() {
             const loadSavedState = () => {
                 try {
@@ -1607,9 +1599,7 @@
             const [lobbyPlayers, setLobbyPlayers] = useState([]);
             const [markers, setMarkers] = useState([]);
             
-            // ИСПРАВЛЕНИЕ 1: Состояние КД меток поднято в App, чтобы не сбрасываться при смене вкладок
             const [cooldownUntil, setCooldownUntil] = useState(0);
-            
             const [rxCount, setRxCount] = useState(0);
 
             const gps = useGPS();
@@ -1633,6 +1623,7 @@
 
             const teamRef = useRef(team);
             teamRef.current = team;
+            
             const encKeyRef = useRef(encKey);
             encKeyRef.current = encKey;
 
@@ -1778,8 +1769,11 @@
                     }
                 });
                 
+                // ИСПРАВЛЕНИЕ: Надёжная синхронизация удаления меток с проверкой encKey
                 const unsubMarkers = api.subscribe('sync_markers', (data) => {
                     if (data.team !== teamRef.current) return;
+                    if (data.encKey !== encKeyRef.current) return;
+                    
                     if (data.action === 'remove') {
                         setMarkers(prev => prev.filter(m => m.id !== data.markerId));
                     } else if (data.markers) {
