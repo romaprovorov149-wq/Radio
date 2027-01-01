@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="ru" class="dark">
 <head>
@@ -488,6 +489,95 @@
             } catch (err) { console.error("playSiren error:", err); }
         }
         
+        // Общий радиус тревоги при артвызове (м): тревога слышна и за пределами зоны поражения
+        const ARTY_ALERT_RADIUS = 150;
+
+        function playArtilleryAlarm(duration = 2) {
+            try {
+                const { ctx, masterGain } = getCtx();
+                if (!ctx) return;
+                const t = ctx.currentTime;
+                const osc = ctx.createOscillator();
+                const lfo = ctx.createOscillator();
+                const lfoGain = ctx.createGain();
+                const gain = ctx.createGain();
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(280, t);
+                osc.frequency.exponentialRampToValueAtTime(950, t + duration);
+                lfo.type = 'sine'; lfo.frequency.value = 6; lfoGain.gain.value = 25;
+                lfo.connect(lfoGain).connect(osc.frequency);
+                gain.gain.setValueAtTime(0.001, t);
+                gain.gain.exponentialRampToValueAtTime(0.5, t + duration * 0.7);
+                gain.gain.exponentialRampToValueAtTime(0.001, t + duration);
+                osc.connect(gain).connect(masterGain);
+                osc.start(t); lfo.start(t);
+                osc.stop(t + duration + 0.05); lfo.stop(t + duration + 0.05);
+            } catch (err) { console.error("playArtilleryAlarm error:", err); }
+        }
+
+        function playArtilleryImpact() {
+            try {
+                const { ctx, masterGain } = getCtx();
+                if (!ctx) return;
+                const t = ctx.currentTime;
+                const whistle = ctx.createOscillator();
+                const whistleGain = ctx.createGain();
+                whistle.type = 'sine';
+                whistle.frequency.setValueAtTime(1600, t);
+                whistle.frequency.exponentialRampToValueAtTime(350, t + 1.1);
+                whistleGain.gain.setValueAtTime(0.001, t);
+                whistleGain.gain.exponentialRampToValueAtTime(0.35, t + 0.15);
+                whistleGain.gain.exponentialRampToValueAtTime(0.001, t + 1.15);
+                whistle.connect(whistleGain).connect(masterGain);
+                whistle.start(t); whistle.stop(t + 1.2);
+                const bt = t + 1.05;
+                const boom = ctx.createOscillator();
+                const boomGain = ctx.createGain();
+                boom.type = 'sine';
+                boom.frequency.setValueAtTime(90, bt);
+                boom.frequency.exponentialRampToValueAtTime(30, bt + 1.2);
+                boomGain.gain.setValueAtTime(0.001, bt);
+                boomGain.gain.exponentialRampToValueAtTime(0.9, bt + 0.03);
+                boomGain.gain.exponentialRampToValueAtTime(0.001, bt + 1.4);
+                boom.connect(boomGain).connect(masterGain);
+                boom.start(bt); boom.stop(bt + 1.5);
+                const bufferSize = Math.floor(1.5 * ctx.sampleRate);
+                const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+                const data = buffer.getChannelData(0);
+                for (let i = 0; i < bufferSize; i++) data[i] = (Math.random() * 2 - 1) * 0.6;
+                const noise = ctx.createBufferSource();
+                noise.buffer = buffer;
+                const lowpass = ctx.createBiquadFilter();
+                lowpass.type = 'lowpass';
+                lowpass.frequency.setValueAtTime(400, bt);
+                lowpass.frequency.exponentialRampToValueAtTime(80, bt + 1.2);
+                const noiseGain = ctx.createGain();
+                noiseGain.gain.setValueAtTime(0.001, bt);
+                noiseGain.gain.exponentialRampToValueAtTime(0.7, bt + 0.03);
+                noiseGain.gain.exponentialRampToValueAtTime(0.001, bt + 1.3);
+                noise.connect(lowpass).connect(noiseGain).connect(masterGain);
+                noise.start(bt); noise.stop(bt + 1.4);
+            } catch (err) { console.error("playArtilleryImpact error:", err); }
+        }
+
+        function speakArtilleryAlert() {
+            try {
+                if (!window.speechSynthesis || typeof SpeechSynthesisUtterance === 'undefined') return;
+                const phrase = new SpeechSynthesisUtterance('Внимание! Артиллерийский удар!');
+                phrase.lang = 'ru-RU';
+                phrase.rate = 1.05;
+                phrase.volume = 1;
+                window.speechSynthesis.cancel();
+                window.speechSynthesis.speak(phrase);
+            } catch (err) {}
+        }
+
+        function triggerArtilleryAlert() {
+            playArtilleryAlarm(2);
+            if (navigator.vibrate) navigator.vibrate([300, 100, 300]);
+            speakArtilleryAlert();
+        }
+
         function playConcussion(duration = 15) {
             try {
                 const { ctx, masterGain } = getCtx();
@@ -690,6 +780,9 @@
             { name: 'CH-3', freq: 103.5 }, { name: 'CH-4', freq: 144.8 }, { name: 'CH-5', freq: 145.2 }
         ];
 
+        const DEAD_CHANNEL = { name: 'МЕРТВЯК', freq: 0.0 };
+        const formatFreq = (freq) => (freq === 0 ? '00.0' : Number(freq).toFixed(1));
+
         const ROLES_DATA = [
             { id: 'fighter', label: 'БОЕЦ', icon: '🪖', desc: 'Рация, 1 метка на карте (60 сек, КД 15 сек).' },
             { id: 'scout', label: 'РАЗВЕДЧИК', icon: '🔭', desc: 'Рация, 4 тихие команды, 3 метки (120 сек, КД 10 сек), «Бинокль» (подсветка на 30 сек).' },
@@ -716,6 +809,36 @@
                 html: html,
                 iconSize: [60, 60],
                 iconAnchor: [30, 30]
+            });
+        }
+
+        function createObserverPlayerIcon(callsign, team, heading, accuracy) {
+            const rotation = (heading !== null && heading !== undefined) ? heading : 0;
+            const color = team === 'blue' ? '#3b82f6' : team === 'red' ? '#ef4444' : '#ff8a1e';
+            const glow = team === 'blue' ? 'rgba(59, 130, 246, 0.85)' : team === 'red' ? 'rgba(239, 68, 68, 0.85)' : 'rgba(255, 138, 30, 0.85)';
+            const bgFill = team === 'blue' ? 'rgba(59, 130, 246, 0.18)' : team === 'red' ? 'rgba(239, 68, 68, 0.18)' : 'rgba(255, 138, 30, 0.18)';
+            const borderFill = team === 'blue' ? 'rgba(59, 130, 246, 0.55)' : team === 'red' ? 'rgba(239, 68, 68, 0.55)' : 'rgba(255, 138, 30, 0.55)';
+            const safeCallsign = String(callsign || 'БОЕЦ').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+            const accuracyRadius = Math.max(14, Math.min(accuracy || 20, 80));
+
+            const html = `
+                <div style="position: relative; width: 80px; height: 80px; pointer-events: none;">
+                    <div style="position: absolute; top: 50%; left: 50%; width: ${accuracyRadius * 2}px; height: ${accuracyRadius * 2}px; border-radius: 50%; background: ${bgFill}; border: 2px solid ${borderFill}; transform: translate(-50%, -50%);"></div>
+                    <div class="player-marker-rotator" style="position: absolute; top: 50%; left: 50%; width: 36px; height: 36px; transform: translate(-50%, -50%) rotate(${rotation}deg);">
+                        <svg width="36" height="36" viewBox="0 0 40 40" style="overflow: visible;">
+                            <polygon points="20,4 28,28 20,22 12,28" fill="${color}" stroke="#ffffff" stroke-width="2" stroke-linejoin="round" style="filter: drop-shadow(0 0 6px ${glow});"/>
+                        </svg>
+                    </div>
+                    <div style="position: absolute; top: -16px; left: 50%; transform: translateX(-50%); background: rgba(0, 0, 0, 0.88); color: ${color}; border: 1.5px solid ${color}; box-shadow: 0 0 8px ${glow}; padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: bold; white-space: nowrap; letter-spacing: 0.05em;">
+                        ${safeCallsign}
+                    </div>
+                </div>
+            `;
+            return L.divIcon({
+                className: '',
+                html: html,
+                iconSize: [80, 80],
+                iconAnchor: [40, 40]
             });
         }
 
@@ -1001,7 +1124,7 @@
             );
         }
 
-        function StatusBar({ gps, mockGps, setMockGps, callsign, role, roles, encKey, setEncKey, team, gameMode, onOpenMenu, onOpenClasses, lifeType, personalLives, teamLivesBlue, teamLivesRed, isMatchStarted, roundDuration, matchStartTime }) {
+        function StatusBar({ gps, mockGps, setMockGps, callsign, role, roles, encKey, setEncKey, team, gameMode, onOpenMenu, onOpenClasses, lifeType, personalLives, teamLivesBlue, teamLivesRed, isMatchStarted, roundDuration, matchStartTime, isObserver = false }) {
             const [mqttStatus, setMqttStatus] = useState('ПОДКЛЮЧЕНИЕ...');
             const remaining = useMatchTimer(isMatchStarted, roundDuration, matchStartTime);
             
@@ -1013,9 +1136,11 @@
             }, []);
 
             const currentRoleData = roles.find(r => r.id === role);
-            const livesDisplay = lifeType === 'personal' 
-                ? `❤️ Жизни: ${personalLives === 'inf' ? '∞' : personalLives}`
-                : `🔵 ${teamLivesBlue === 'inf' ? '∞' : teamLivesBlue} | 🔴 ${teamLivesRed === 'inf' ? '∞' : teamLivesRed}`;
+            const livesDisplay = isObserver
+                ? '👁 НАБЛЮДАТЕЛЬ (ВЫБЫЛ)'
+                : lifeType === 'personal' 
+                    ? `❤️ Жизни: ${personalLives === 'inf' ? '∞' : personalLives}`
+                    : `🔵 ${teamLivesBlue === 'inf' ? '∞' : teamLivesBlue} | 🔴 ${teamLivesRed === 'inf' ? '∞' : teamLivesRed}`;
             
             const currentGps = mockGps || gps;
 
@@ -1034,7 +1159,7 @@
                             )}
                             <div className="flex-1 flex flex-col justify-center">
                                 <span className="text-amber font-bold tracking-wider text-sm">{callsign}</span>
-                                <span className="text-[9px] text-tactical/70">{livesDisplay}</span>
+                                <span className={`text-[9px] ${isObserver ? 'text-amber font-bold' : 'text-tactical/70'}`}>{livesDisplay}</span>
                             </div>
                         </div>
                         {remaining !== null && (
@@ -1048,49 +1173,81 @@
                             <span className="text-[9px] font-bold hidden sm:inline">{mqttStatus}</span>
                         </div>
                     </div>
-                    <div className="flex gap-2 items-center">
-                        <div className="flex items-center gap-1 bg-black/40 px-2 py-1 rounded border border-khaki shrink-0">
-                            <span className="text-amber/70 text-[10px]">КЛЮЧ:</span>
-                            <input type="text" maxLength={3} value={encKey} onChange={(e) => setEncKey(e.target.value.replace(/[^0-9]/g, ''))} className="bg-transparent outline-none text-amber w-8 text-center font-bold tracking-widest" placeholder="000" />
+                    {isObserver ? (
+                        <div className="flex items-center justify-between gap-2 bg-amber/15 border border-amber rounded px-3 py-1.5 text-[11px]">
+                            <span className="text-amber font-bold tracking-widest">👁 РЕЖИМ НАБЛЮДАТЕЛЯ</span>
+                            <span className="text-tactical/80 text-[10px]">ВСЕ ЧАСТОТЫ • TX: 00.0 МГц</span>
                         </div>
-                        <button onClick={onOpenClasses} className={`flex items-center gap-2 px-3 py-1.5 rounded border transition-all flex-1 justify-center ${team === 'blue' ? 'bg-teamBlue/20 border-teamBlue text-teamBlue' : team === 'red' ? 'bg-teamRed/20 border-teamRed text-teamRed' : 'bg-black/40 border-khaki text-tactical/70'}`}>
-                            <span>{currentRoleData?.icon}</span>
-                            <span className="font-bold">{currentRoleData?.label || 'ВЫБРАТЬ'}</span>
-                        </button>
-                    </div>
+                    ) : (
+                        <div className="flex gap-2 items-center">
+                            <div className="flex items-center gap-1 bg-black/40 px-2 py-1 rounded border border-khaki shrink-0">
+                                <span className="text-amber/70 text-[10px]">КЛЮЧ:</span>
+                                <input type="text" maxLength={3} value={encKey} onChange={(e) => setEncKey(e.target.value.replace(/[^0-9]/g, ''))} className="bg-transparent outline-none text-amber w-8 text-center font-bold tracking-widest" placeholder="000" />
+                            </div>
+                            <button onClick={onOpenClasses} className={`flex items-center gap-2 px-3 py-1.5 rounded border transition-all flex-1 justify-center ${team === 'blue' ? 'bg-teamBlue/20 border-teamBlue text-teamBlue' : team === 'red' ? 'bg-teamRed/20 border-teamRed text-teamRed' : 'bg-black/40 border-khaki text-tactical/70'}`}>
+                                <span>{currentRoleData?.icon}</span>
+                                <span className="font-bold">{currentRoleData?.label || 'ВЫБРАТЬ'}</span>
+                            </button>
+                        </div>
+                    )}
                 </header>
             );
         }
 
-        function RadioTab({ gps, mockGps, jamming, concussed, callsign, isDead, onDie, externalLog, role, encKey, team }) {
+        function RadioTab({ gps, mockGps, jamming, concussed, callsign, isDead, isEliminated = false, isObserver = false, onDie, externalLog, role, encKey, team }) {
             const [chIdx, setChIdx] = useState(0);
             const [ptt, setPtt] = useState(false);
             const [level, setLevel] = useState(0);
             const [localLog, setLocalLog] = useState([]);
             
-            const channel = CHANNELS[chIdx];
-            const blocked = jamming.active || concussed || isDead;
+            const isDeadChannelMode = isDead || isObserver;
+            const channel = isDeadChannelMode ? DEAD_CHANNEL : CHANNELS[chIdx];
+            const blocked = isDeadChannelMode ? false : (jamming.active || concussed);
             
             const mediaStream = useRef(null);
             const mediaRecorder = useRef(null);
             const analyser = useRef(null);
             const rafId = useRef(null);
             const pttTimeoutRef = useRef(null);
+            const isUnmountingRef = useRef(false);
 
             const radioStateRef = useRef({
                 freq: channel.freq,
                 encKey,
                 team,
                 callsign,
-                role
+                role,
+                isDead,
+                isEliminated,
+                isObserver,
+                isDeadChannelMode
             });
             useEffect(() => {
-                radioStateRef.current = { freq: channel.freq, encKey, team, callsign, role };
-            }, [channel.freq, encKey, team, callsign, role]);
+                radioStateRef.current = {
+                    freq: channel.freq,
+                    encKey,
+                    team,
+                    callsign,
+                    role,
+                    isDead,
+                    isEliminated,
+                    isObserver,
+                    isDeadChannelMode
+                };
+            }, [channel.freq, encKey, team, callsign, role, isDead, isEliminated, isObserver, isDeadChannelMode]);
 
             const log = useMemo(() => {
-                return [...externalLog, ...localLog].sort((a, b) => b.timestamp - a.timestamp).slice(0, 20);
-            }, [externalLog, localLog]);
+                if (isObserver) {
+                    return [...externalLog, ...localLog].sort((a, b) => b.timestamp - a.timestamp).slice(0, 50);
+                }
+                if (isDead) {
+                    const deadLocal = localLog.filter(m => m.isDeadChannel);
+                    const deadExt = externalLog.filter(m => m.category === 'casualty');
+                    return [...deadExt, ...deadLocal].sort((a, b) => b.timestamp - a.timestamp).slice(0, 20);
+                }
+                const aliveLocal = localLog.filter(m => !m.isDeadChannel);
+                return [...externalLog, ...aliveLocal].sort((a, b) => b.timestamp - a.timestamp).slice(0, 20);
+            }, [externalLog, localLog, isDead, isObserver]);
             
             const ensureMicStream = useCallback(async () => {
                 if (mediaStream.current) return mediaStream.current;
@@ -1101,17 +1258,26 @@
                 } catch (e) { return null; }
             }, []);
 
+            const pressEndRef = useRef(null);
+
             const pressStart = useCallback(async () => {
                 if (blocked) return; 
                 playClick(); 
                 setPtt(true); 
                 
                 pttTimeoutRef.current = setTimeout(() => {
-                    if (ptt) pressEnd();
+                    if (pressEndRef.current) pressEndRef.current();
                 }, 8000);
 
                 const stream = await ensureMicStream();
-                if (!stream) return;
+                if (!stream) {
+                    setPtt(false);
+                    if (pttTimeoutRef.current) {
+                        clearTimeout(pttTimeoutRef.current);
+                        pttTimeoutRef.current = null;
+                    }
+                    return;
+                }
                 const audioTrack = stream.getAudioTracks()[0];
                 if (audioTrack) audioTrack.enabled = true;
                 
@@ -1123,28 +1289,37 @@
                     const chunks = [];
                     mediaRecorder.current.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
                     mediaRecorder.current.onstop = () => {
+                        if (isUnmountingRef.current) return;
                         const blob = new Blob(chunks, { type: 'audio/webm' });
                         const reader = new FileReader();
                         reader.readAsDataURL(blob);
                         reader.onloadend = () => {
+                            if (isUnmountingRef.current) return;
                             const state = radioStateRef.current;
+                            const isDeadTx = state.isDead || state.isObserver;
                             api.sendEvent('voice', { 
                                 audioData: reader.result, 
-                                freq: state.freq, 
-                                encKey: state.encKey, 
+                                freq: isDeadTx ? 0.0 : state.freq, 
+                                encKey: isDeadTx ? '' : state.encKey, 
                                 callsign: state.callsign, 
-                                team: state.team 
+                                team: state.team,
+                                isDeadChannel: isDeadTx,
+                                isObserver: state.isObserver
                             });
                         };
                     };
                     mediaRecorder.current.start();
                     
                     const state = radioStateRef.current;
+                    const isDeadTx = state.isDead || state.isObserver;
                     setLocalLog(prev => [{ 
                         time: new Date().toTimeString().slice(0, 5), 
                         callsign: state.callsign, 
-                        text: `[ПЕРЕДАЧА] ${state.freq.toFixed(1)} МГц`, 
-                        type: 'tx', 
+                        text: isDeadTx ? `[ПЕРЕДАЧА ☠] 00.0 МГц` : `[ПЕРЕДАЧА] ${formatFreq(state.freq)} МГц`, 
+                        type: isDeadTx ? 'dead_tx' : 'tx', 
+                        freq: isDeadTx ? 0.0 : state.freq,
+                        team: state.team,
+                        isDeadChannel: isDeadTx,
                         timestamp: Date.now() 
                     }, ...prev]);
 
@@ -1182,9 +1357,12 @@
                 if (rafId.current) cancelAnimationFrame(rafId.current);
                 analyser.current = null; setLevel(0);
             }, [ptt]);
+            pressEndRef.current = pressEnd;
             
             useEffect(() => {
+                isUnmountingRef.current = false;
                 return () => {
+                    isUnmountingRef.current = true;
                     if (pttTimeoutRef.current) clearTimeout(pttTimeoutRef.current);
                     if (rafId.current) cancelAnimationFrame(rafId.current);
                     if (mediaRecorder.current && mediaRecorder.current.state !== 'inactive') mediaRecorder.current.stop();
@@ -1197,15 +1375,40 @@
                     const eventData = msg.data || msg;
                     const state = radioStateRef.current;
                     
-                    if (eventData.encKey === state.encKey && eventData.team === state.team && eventData.freq === state.freq && eventData.callsign !== state.callsign) {
+                    if (eventData.callsign === state.callsign) return;
+
+                    const isMsgDeadChannel = eventData.freq === 0 || eventData.isDeadChannel === true;
+
+                    let canHear = false;
+                    if (state.isObserver) {
+                        canHear = true;
+                    } else if (state.isDead) {
+                        canHear = isMsgDeadChannel;
+                    } else {
+                        canHear = !isMsgDeadChannel &&
+                            eventData.encKey === state.encKey &&
+                            eventData.team === state.team &&
+                            eventData.freq === state.freq;
+                    }
+
+                    if (canHear) {
                         try {
                             const audio = new Audio(eventData.audioData);
                             audio.play().catch(() => {});
+                            const teamIcon = eventData.team === 'blue' ? '🔵' : eventData.team === 'red' ? '🔴' : '☠';
+                            const logText = isMsgDeadChannel
+                                ? `[МЕРТВЯК] 00.0 МГц`
+                                : state.isObserver
+                                    ? `[ГОЛОС ${teamIcon}] ${formatFreq(eventData.freq)} МГц`
+                                    : `[ГОЛОС] ${formatFreq(eventData.freq)} МГц`;
                             setLocalLog(prev => [{ 
                                 time: new Date().toTimeString().slice(0, 5), 
                                 callsign: eventData.callsign, 
-                                text: `[ГОЛОС] ${eventData.freq.toFixed(1)} МГц`, 
-                                type: 'alert', 
+                                text: logText, 
+                                type: isMsgDeadChannel ? 'dead_rx' : 'alert', 
+                                freq: isMsgDeadChannel ? 0.0 : eventData.freq,
+                                team: eventData.team,
+                                isDeadChannel: isMsgDeadChannel,
                                 timestamp: Date.now() 
                             }, ...prev]);
                         } catch(e) {}
@@ -1219,12 +1422,32 @@
                     const eventData = msg.data || msg;
                     const state = radioStateRef.current;
                     
-                    if (eventData.encKey === state.encKey && eventData.team === state.team) {
+                    const isMsgDeadChannel = eventData.freq === 0 || eventData.isDeadChannel === true;
+
+                    let canReceive = false;
+                    if (state.isObserver) {
+                        canReceive = true;
+                    } else if (state.isDead) {
+                        canReceive = isMsgDeadChannel;
+                    } else {
+                        canReceive = !isMsgDeadChannel &&
+                            eventData.encKey === state.encKey &&
+                            eventData.team === state.team;
+                    }
+
+                    if (canReceive) {
+                        const teamIcon = eventData.team === 'blue' ? '🔵' : eventData.team === 'red' ? '🔴' : '';
+                        const text = state.isObserver && teamIcon && !String(eventData.text || '').includes(teamIcon)
+                            ? `${teamIcon} ${eventData.text}`
+                            : eventData.text;
                         setLocalLog(prev => [{ 
                             time: eventData.time || new Date().toTimeString().slice(0, 5), 
                             callsign: eventData.callsign, 
-                            text: eventData.text, 
-                            type: 'alert', 
+                            text, 
+                            type: isMsgDeadChannel ? 'dead_rx' : 'alert', 
+                            freq: isMsgDeadChannel ? 0.0 : eventData.freq,
+                            team: eventData.team,
+                            isDeadChannel: isMsgDeadChannel,
                             timestamp: eventData.timestamp || Date.now() 
                         }, ...prev]);
                     }
@@ -1241,7 +1464,9 @@
                     type: 'alert', 
                     timestamp: Date.now(), 
                     team: state.team,
-                    encKey: state.encKey
+                    encKey: state.encKey,
+                    freq: state.freq,
+                    isDeadChannel: false
                 };
                 setLocalLog(prev => [entry, ...prev]);
                 api.sendEvent('radio_msg', entry);
@@ -1252,24 +1477,64 @@
             const currentGps = mockGps || gps;
             return (
                 <div className={`h-full flex flex-col p-3 gap-3 transition-colors duration-150 overflow-y-auto ${ptt ? 'bg-blood/10' : ''}`}>
-                    {role === 'scout' && !isDead && !blocked && (
+                    {isObserver && (
+                        <div className="bg-amber/15 border-2 border-amber rounded-lg px-3 py-2 text-center shrink-0">
+                            <div className="text-amber font-bold tracking-widest text-sm">👁 РЕЖИМ НАБЛЮДАТЕЛЯ</div>
+                            <div className="text-[10px] text-tactical/80 mt-0.5">
+                                Приём: все частоты и обе команды без ключа • Передача: только 00.0 МГц
+                            </div>
+                        </div>
+                    )}
+                    {isDead && !isObserver && (
+                        <div className="bg-blood/20 border-2 border-blood rounded-lg px-3 py-2 text-center shrink-0">
+                            <div className="text-blood font-bold tracking-widest text-sm">☠ РАЦИЯ МЕРТВЯКА (00.0 МГц)</div>
+                            <div className="text-[10px] text-amber/90 mt-0.5">
+                                Закрытый канал выбывших обеих команд • Живые не слышны
+                            </div>
+                        </div>
+                    )}
+                    {role === 'scout' && !isDead && !isObserver && !blocked && (
                         <div className="grid grid-cols-2 gap-2">
                             {['ВИЖУ ВРАГА', 'ЗАСАДА', 'ЧИСТО', 'НУЖНА ПОДДЕРЖКА'].map((txt) => (
                                 <button key={txt} onClick={() => sendQuickReport(`[БЫСТРЫЙ ДОКЛАД] ${txt}`)} className="py-2 bg-khaki/30 border border-amber text-amber text-[10px] font-bold rounded active:bg-amber active:text-black transition">{txt}</button>
                             ))}
                         </div>
                     )}
-                    <div className="crt-display rounded-lg border-2 border-khaki p-3 flex flex-col items-center shadow-glow text-tactical">
-                        <div className="text-[10px] tracking-widest opacity-70">КАНАЛ {channel.name} | КЛЮЧ: {encKey || '---'}</div>
-                        <div className="text-4xl font-bold text-tactical drop-shadow-[0_0_8px_#00ff41]">{channel.freq.toFixed(1)}<span className="text-lg ml-1 opacity-70">МГц</span></div>
-                        <div className="flex items-center gap-2 mt-2">
-                            <button onClick={() => { playClick(); setChIdx((i) => (i - 1 + CHANNELS.length) % CHANNELS.length); }} className="w-8 h-8 rounded bg-khaki text-tactical flex items-center justify-center active:bg-amber active:text-black">-</button>
-                            <div className="flex gap-1">{CHANNELS.map((c, i) => <div key={c.freq} className={`w-2 h-2 rounded-full ${i === chIdx ? 'bg-amber' : 'bg-khaki'}`} />)}</div>
-                            <button onClick={() => { playClick(); setChIdx((i) => (i + 1) % CHANNELS.length); }} className="w-8 h-8 rounded bg-khaki text-tactical flex items-center justify-center active:bg-amber active:text-black">+</button>
-                        </div>
+                    <div className={`crt-display rounded-lg border-2 p-3 flex flex-col items-center shadow-glow ${isDeadChannelMode ? 'border-blood text-amber' : 'border-khaki text-tactical'}`}>
+                        {isDeadChannelMode ? (
+                            <>
+                                <div className="text-[10px] tracking-widest opacity-80">
+                                    {isObserver ? 'КАНАЛ МЕРТВЯКА (TX) | ПРИЁМ: ВСЕ ЧАСТОТЫ' : `КАНАЛ ${channel.name} | ЗАКРЫТЫЙ ЭФИР`}
+                                </div>
+                                <div className="text-4xl font-bold text-blood drop-shadow-[0_0_8px_#ff2a2a]">
+                                    {formatFreq(channel.freq)}<span className="text-lg ml-1 opacity-70">МГц</span>
+                                </div>
+                                <div className="mt-2 px-2.5 py-0.5 rounded bg-blood/20 border border-blood/60 text-[10px] text-amber tracking-wider">
+                                    🔒 {isObserver ? 'ПЕРЕДАЧА ТОЛЬКО НА 00.0 МГц (ЖИВЫЕ НЕ СЛЫШАТ)' : 'ТОЛЬКО МЕРТВЯКИ ОБЕИХ КОМАНД'}
+                                </div>
+                            </>
+                        ) : (
+                            <>
+                                <div className="text-[10px] tracking-widest opacity-70">КАНАЛ {channel.name} | КЛЮЧ: {encKey || '---'}</div>
+                                <div className="text-4xl font-bold text-tactical drop-shadow-[0_0_8px_#00ff41]">{formatFreq(channel.freq)}<span className="text-lg ml-1 opacity-70">МГц</span></div>
+                                <div className="flex items-center gap-2 mt-2">
+                                    <button onClick={() => { playClick(); setChIdx((i) => (i - 1 + CHANNELS.length) % CHANNELS.length); }} className="w-8 h-8 rounded bg-khaki text-tactical flex items-center justify-center active:bg-amber active:text-black">-</button>
+                                    <div className="flex gap-1">{CHANNELS.map((c, i) => <div key={c.freq} className={`w-2 h-2 rounded-full ${i === chIdx ? 'bg-amber' : 'bg-khaki'}`} />)}</div>
+                                    <button onClick={() => { playClick(); setChIdx((i) => (i + 1) % CHANNELS.length); }} className="w-8 h-8 rounded bg-khaki text-tactical flex items-center justify-center active:bg-amber active:text-black">+</button>
+                                </div>
+                            </>
+                        )}
                     </div>
-                    <div className={`text-center text-sm font-bold tracking-widest py-1 rounded ${ptt ? 'blink-red text-white' : blocked ? 'bg-blood/30 text-blood' : 'bg-black/40 text-tactical/70'}`}>
-                        {isDead ? '💀 СВЯЗЬ ПОТЕРЯНА' : ptt ? '● В ЭФИРЕ' : blocked ? '⚠ КАНАЛ ПОДАВЛЕН' : '○ СЛУШАЮ'}
+                    <div className={`text-center text-sm font-bold tracking-widest py-1 rounded ${ptt ? 'blink-red text-white' : blocked ? 'bg-blood/30 text-blood' : isObserver ? 'bg-amber/15 text-amber' : isDead ? 'bg-blood/20 text-amber' : 'bg-black/40 text-tactical/70'}`}>
+                        {ptt
+                            ? (isDeadChannelMode ? '● В ЭФИРЕ (00.0 МГц)' : '● В ЭФИРЕ')
+                            : isObserver
+                                ? '👁 СЛУШАЮ ОБЕ КОМАНДЫ | TX: 00.0 МГц'
+                                : isDead
+                                    ? '☠ КАНАЛ МЕРТВЯКА (00.0 МГц)'
+                                    : blocked
+                                        ? '⚠ КАНАЛ ПОДАВЛЕН'
+                                        : '○ СЛУШАЮ'}
                     </div>
                     <div className="flex items-end gap-1 h-12 bg-black/40 rounded border border-khaki p-2">
                         {Array.from({ length: bars }).map((_, i) => {
@@ -1277,21 +1542,39 @@
                             return <div key={i} className="flex-1 rounded-sm transition-all duration-75" style={{ height: `${Math.min(100, h)}%`, background: ptt ? '#ff2a2a' : '#00ff41', boxShadow: ptt ? '0 0 6px #ff2a2a' : '0 0 4px #00ff41' }} />;
                         })}
                     </div>
-                    <button onPointerDown={(e) => { e.preventDefault(); pressStart(); }} onPointerUp={pressEnd} onPointerLeave={pressEnd} onPointerCancel={pressEnd} disabled={blocked} className={`min-h-[80px] rounded-2xl border-4 flex flex-col items-center justify-center gap-1 font-bold tracking-widest transition ${blocked ? 'bg-black/40 border-blood/50 text-blood/50' : ptt ? 'bg-blood border-blood text-white shadow-[0_0_30px_#ff2a2a]' : 'bg-khaki border-amber text-amber active:bg-amber active:text-black'}`}>
-                        <span className="text-base">{blocked ? 'ЗАБЛОКИРОВАНО' : 'НАЖМИ И ГОВОРИ (PTT)'}</span>
+                    <button onPointerDown={(e) => { e.preventDefault(); pressStart(); }} onPointerUp={pressEnd} onPointerLeave={pressEnd} onPointerCancel={pressEnd} disabled={blocked} className={`min-h-[80px] rounded-2xl border-4 flex flex-col items-center justify-center gap-1 font-bold tracking-widest transition ${blocked ? 'bg-black/40 border-blood/50 text-blood/50' : ptt ? 'bg-blood border-blood text-white shadow-[0_0_30px_#ff2a2a]' : isDeadChannelMode ? 'bg-black/60 border-blood text-blood active:bg-blood active:text-white' : 'bg-khaki border-amber text-amber active:bg-amber active:text-black'}`}>
+                        <span className="text-base">{blocked ? 'ЗАБЛОКИРОВАНО' : isDeadChannelMode ? 'НАЖМИ И ГОВОРИ (00.0 МГц)' : 'НАЖМИ И ГОВОРИ (PTT)'}</span>
+                        {isDeadChannelMode && !blocked && (
+                            <span className="text-[10px] font-normal opacity-80">Закрытый канал Мертвяка • живые игроки не слышат</span>
+                        )}
                     </button>
-                    {!isDead && (
+                    {!isDead && !isObserver && (
                         <button onClick={() => { if (window.confirm(`⚠ ПОДТВЕРДИТЕ: Отметить себя (${callsign}) как УБИТОГО?`)) onDie(callsign, team); }} className="w-full py-3 bg-black border-2 border-blood text-blood font-bold tracking-widest rounded-lg active:bg-blood active:text-black transition-colors">☠ Я УБИТ (СМЕРТЬ)</button>
                     )}
                     <div className="bg-black/40 border border-khaki rounded p-2 flex-1 min-h-[100px] overflow-y-auto text-[11px]">
-                        <div className="text-amber/70 text-[10px] mb-1 tracking-widest sticky top-0 bg-black/80 backdrop-blur">ЖУРНАЛ ЭФИРА</div>
-                        {log.map((m, i) => (
-                            <div key={i} className="flex gap-2 py-0.5 border-b border-khaki/30 last:border-0">
-                                <span className="text-tactical/50 shrink-0">{m.time}</span>
-                                <span className={`shrink-0 ${m.type === 'alert' || m.type === 'tx' ? 'text-blood font-bold' : 'text-amber'}`}>{m.callsign}</span>
-                                <span className={`flex-1 ${m.type === 'alert' || m.type === 'tx' ? 'text-blood' : 'text-tactical/80'}`}>{m.text}</span>
-                            </div>
-                        ))}
+                        <div className="text-amber/70 text-[10px] mb-1 tracking-widest sticky top-0 bg-black/80 backdrop-blur">
+                            {isObserver ? 'ЖУРНАЛ ЭФИРА (НАБЛЮДАТЕЛЬ • ОБЕ КОМАНДЫ)' : isDead ? 'ЖУРНАЛ ЭФИРА (МЕРТВЯК 00.0 МГц)' : 'ЖУРНАЛ ЭФИРА'}
+                        </div>
+                        {log.map((m, i) => {
+                            const teamColor = isObserver && m.team === 'blue'
+                                ? 'text-teamBlue'
+                                : isObserver && m.team === 'red'
+                                    ? 'text-teamRed'
+                                    : null;
+                            const callsignClass = teamColor
+                                ? `${teamColor} font-bold`
+                                : (m.type === 'alert' || m.type === 'tx' ? 'text-blood font-bold' : 'text-amber');
+                            const textClass = m.type === 'dead_tx' || m.type === 'dead_rx'
+                                ? 'text-amber/90'
+                                : (m.type === 'alert' || m.type === 'tx' ? 'text-blood' : 'text-tactical/80');
+                            return (
+                                <div key={i} className="flex gap-2 py-0.5 border-b border-khaki/30 last:border-0">
+                                    <span className="text-tactical/50 shrink-0">{m.time}</span>
+                                    <span className={`shrink-0 ${callsignClass}`}>{m.callsign}</span>
+                                    <span className={`flex-1 ${textClass}`}>{m.text}</span>
+                                </div>
+                            );
+                        })}
                     </div>
                 </div>
             );
@@ -1299,13 +1582,16 @@
 
         window.scanStateGlobal = 'idle';
 
-        function MapTab({ tab, role, gps, mockGps, encKey, callsign, team, gameMode, capturePoints, markers, setMarkers, cooldownUntil, setCooldownUntil }) {
+        function MapTab({ tab, role, gps, mockGps, encKey, callsign, team, gameMode, capturePoints, markers, setMarkers, cooldownUntil, setCooldownUntil, isObserver = false, lobbyPlayers = [] }) {
             const mapRef = useRef(null);
             const mapElRef = useRef(null);
             const [mapLayer, setMapLayer] = useState('scheme');
             const [leafletError, setLeafletError] = useState(false);
+            const [mapReady, setMapReady] = useState(false);
             const tileLayers = useRef({});
             const markersLayerRef = useRef(null);
+            const observerLayerRef = useRef(null);
+            const hasFittedObserverRef = useRef(false);
             const captureMarkersRef = useRef({});
             
             const playerMarkerRef = useRef(null);
@@ -1322,6 +1608,25 @@
             const MAX_MARKERS = (role === 'fighter' || role === 'sniper') ? 1 : 3;
             const MARKER_LIFETIME = (role === 'fighter' || role === 'sniper') ? 60 : 120;
             const currentGps = mockGps || gps;
+
+            const alivePlayers = useMemo(() => {
+                if (!isObserver) return [];
+                return (lobbyPlayers || []).filter(p => {
+                    if (!p || p.senderId === mySenderId) return false;
+                    if (p.isDead || p.isEliminated) return false;
+                    if (!p.gps || typeof p.gps.lat !== 'number' || typeof p.gps.lng !== 'number') return false;
+                    return true;
+                });
+            }, [isObserver, lobbyPlayers]);
+
+            const aliveStats = useMemo(() => {
+                if (!isObserver) return { blue: 0, red: 0, total: 0, noGps: 0 };
+                const aliveAll = (lobbyPlayers || []).filter(p => p && p.senderId !== mySenderId && !p.isDead && !p.isEliminated);
+                const blue = aliveAll.filter(p => p.team === 'blue').length;
+                const red = aliveAll.filter(p => p.team === 'red').length;
+                const noGps = Math.max(0, aliveAll.length - alivePlayers.length);
+                return { blue, red, total: aliveAll.length, noGps };
+            }, [isObserver, lobbyPlayers, alivePlayers]);
 
             const [now, setNow] = useState(Date.now());
             useEffect(() => {
@@ -1363,6 +1668,8 @@
                     mapRef.current = map;
                     
                     markersLayerRef.current = L.layerGroup().addTo(map);
+                    observerLayerRef.current = L.layerGroup().addTo(map);
+                    setMapReady(true);
                     
                     const container = mapElRef.current;
                     const ro = new ResizeObserver(() => { if (mapRef.current) mapRef.current.invalidateSize(); });
@@ -1379,7 +1686,15 @@
             }, []);
 
             useEffect(() => {
-                if (!mapRef.current || !currentGps) return;
+                if (!mapRef.current) return;
+                if (isObserver) {
+                    if (playerMarkerRef.current) {
+                        try { mapRef.current.removeLayer(playerMarkerRef.current); } catch(e) {}
+                        playerMarkerRef.current = null;
+                    }
+                    return;
+                }
+                if (!currentGps) return;
                 
                 const icon = createPlayerIcon(heading, currentGps.accuracy);
                 
@@ -1397,12 +1712,43 @@
                     playerMarkerRef.current.setLatLng([currentGps.lat, currentGps.lng]);
                     playerMarkerRef.current.setIcon(icon);
                 }
-            }, [currentGps?.lat, currentGps?.lng, currentGps?.accuracy, heading]);
+            }, [currentGps?.lat, currentGps?.lng, currentGps?.accuracy, heading, isObserver, mapReady]);
+
+            useEffect(() => {
+                if (!isObserver) {
+                    hasFittedObserverRef.current = false;
+                    if (observerLayerRef.current) observerLayerRef.current.clearLayers();
+                    return;
+                }
+                if (tab !== 'map' || !mapRef.current || !observerLayerRef.current) return;
+
+                observerLayerRef.current.clearLayers();
+                alivePlayers.forEach(p => {
+                    const icon = createObserverPlayerIcon(p.callsign, p.team, p.heading, p.gps.accuracy);
+                    L.marker([p.gps.lat, p.gps.lng], {
+                        icon,
+                        zIndexOffset: 900
+                    }).addTo(observerLayerRef.current);
+                });
+
+                if (!hasFittedObserverRef.current && alivePlayers.length > 0) {
+                    try {
+                        if (alivePlayers.length === 1) {
+                            mapRef.current.setView([alivePlayers[0].gps.lat, alivePlayers[0].gps.lng], 17);
+                        } else {
+                            const bounds = L.latLngBounds(alivePlayers.map(p => [p.gps.lat, p.gps.lng]));
+                            mapRef.current.fitBounds(bounds, { padding: [50, 50], maxZoom: 17 });
+                        }
+                        hasFittedObserverRef.current = true;
+                    } catch (e) {}
+                }
+            }, [isObserver, tab, alivePlayers, mapReady]);
 
             useEffect(() => {
                 if (tab !== 'map' || !mapRef.current || !markersLayerRef.current) return;
                 
                 markersLayerRef.current.clearLayers();
+                if (isObserver) return;
                 const currentTime = Date.now();
                 
                 markers.forEach(m => {
@@ -1425,10 +1771,10 @@
                         }
                     }
                 });
-            }, [markers, tab, callsign, updateMyMarkers]);
+            }, [markers, tab, callsign, updateMyMarkers, isObserver]);
 
             useEffect(() => {
-                if (!mapRef.current) return;
+                if (!mapRef.current || isObserver) return;
                 
                 const handleClick = (e) => {
                     const currentTime = Date.now();
@@ -1471,7 +1817,7 @@
                 return () => {
                     if (mapRef.current) mapRef.current.off('click', handleClick);
                 };
-            }, [mapRef.current, isOnCooldown, markers, callsign, role, updateMyMarkers, setCooldownUntil]);
+            }, [mapRef.current, isOnCooldown, markers, callsign, role, updateMyMarkers, setCooldownUntil, isObserver]);
 
             useEffect(() => {
                 if (!mapRef.current) return;
@@ -1495,11 +1841,24 @@
                         captureMarkersRef.current[pt.id] = { circle, marker };
                     });
                 }
-            }, [gameMode, capturePoints, mapRef.current]);
+            }, [gameMode, capturePoints, mapRef.current, mapReady]);
 
             const coords = currentGps ? `${currentGps.lat.toFixed(5)}, ${currentGps.lng.toFixed(5)}` : 'НЕТ GPS';
             const grid = currentGps ? getGridSquare(currentGps.lat, currentGps.lng) : '--';
             const myCount = markers.filter(m => m.owner === callsign && m.expiresAt > Date.now()).length;
+
+            const handleFitAllAlive = () => {
+                playClick();
+                if (!mapRef.current || alivePlayers.length === 0) return;
+                try {
+                    if (alivePlayers.length === 1) {
+                        mapRef.current.setView([alivePlayers[0].gps.lat, alivePlayers[0].gps.lng], 17);
+                    } else {
+                        const bounds = L.latLngBounds(alivePlayers.map(p => [p.gps.lat, p.gps.lng]));
+                        mapRef.current.fitBounds(bounds, { padding: [50, 50], maxZoom: 17 });
+                    }
+                } catch (e) {}
+            };
 
             const handleCompressClick = async () => {
                 playClick();
@@ -1524,13 +1883,21 @@
                         <div className="flex gap-2">
                             <button onClick={() => { playClick(); setMapLayer('scheme'); }} className={`px-2 py-1 text-[10px] rounded border ${mapLayer === 'scheme' ? 'bg-amber text-black border-amber' : 'border-khaki text-tactical'}`}>СХЕМА</button>
                             <button onClick={() => { playClick(); setMapLayer('satellite'); }} className={`px-2 py-1 text-[10px] rounded border ${mapLayer === 'satellite' ? 'bg-amber text-black border-amber' : 'border-khaki text-tactical'}`}>СПУТНИК</button>
-                            {currentGps && (
-                                <button onClick={() => { 
-                                    playClick(); 
-                                    if (mapRef.current) mapRef.current.setView([currentGps.lat, currentGps.lng], 17); 
-                                }} className="px-2 py-1 text-[10px] rounded border bg-amber text-black border-amber font-bold">
-                                    📍 Я
-                                </button>
+                            {isObserver ? (
+                                alivePlayers.length > 0 && (
+                                    <button onClick={handleFitAllAlive} className="px-2 py-1 text-[10px] rounded border bg-amber text-black border-amber font-bold">
+                                        👁 ВСЕ
+                                    </button>
+                                )
+                            ) : (
+                                currentGps && (
+                                    <button onClick={() => { 
+                                        playClick(); 
+                                        if (mapRef.current) mapRef.current.setView([currentGps.lat, currentGps.lng], 17); 
+                                    }} className="px-2 py-1 text-[10px] rounded border bg-amber text-black border-amber font-bold">
+                                        📍 Я
+                                    </button>
+                                )
                             )}
                             <button 
                                 onClick={handleCompressClick} 
@@ -1547,19 +1914,34 @@
                         <div className="flex-1 min-h-[300px] rounded-lg border-2 border-khaki overflow-hidden relative bg-black">
                             <div className="absolute inset-0 tactical-grid-bg"></div>
                             <div ref={mapElRef} style={{ height: '100%', width: '100%', display: 'block', position: 'relative' }} className="z-10" />
-                            <div className="absolute top-2 left-2 z-[400] bg-black/70 text-[10px] text-tactical px-2 py-1 rounded border border-khaki pointer-events-none">МЕТКИ: {myCount} / {MAX_MARKERS} {isOnCooldown && `(CD: ${remainingCooldown}с)`}</div>
+                            {isObserver ? (
+                                <div className="absolute top-2 left-2 z-[400] bg-black/85 text-[10px] px-2 py-1 rounded border border-amber pointer-events-none flex items-center gap-2">
+                                    <span className="text-amber font-bold">👁 НАБЛЮДАТЕЛЬ</span>
+                                    <span className="text-teamBlue font-bold">🔵 {aliveStats.blue}</span>
+                                    <span className="text-teamRed font-bold">🔴 {aliveStats.red}</span>
+                                    {aliveStats.noGps > 0 && <span className="text-tactical/70">(+{aliveStats.noGps} без GPS)</span>}
+                                </div>
+                            ) : (
+                                <div className="absolute top-2 left-2 z-[400] bg-black/70 text-[10px] text-tactical px-2 py-1 rounded border border-khaki pointer-events-none">МЕТКИ: {myCount} / {MAX_MARKERS} {isOnCooldown && `(CD: ${remainingCooldown}с)`}</div>
+                            )}
                         </div>
                     )}
-                    <button 
-                        onClick={() => { 
-                            playClick(); 
-                            updateMyMarkers([]);
-                        }} 
-                        disabled={myCount === 0} 
-                        className="py-2 bg-black/40 border border-blood text-blood text-xs font-bold rounded disabled:opacity-30 active:bg-blood active:text-black transition"
-                    >
-                        УБРАТЬ МОИ МЕТКИ
-                    </button>
+                    {isObserver ? (
+                        <div className="py-2 px-3 bg-black/60 border border-amber rounded text-amber text-[11px] font-bold text-center">
+                            👁 Режим наблюдателя: показаны GPS-позиции и позывные всех живых игроков обеих команд
+                        </div>
+                    ) : (
+                        <button 
+                            onClick={() => { 
+                                playClick(); 
+                                updateMyMarkers([]);
+                            }} 
+                            disabled={myCount === 0} 
+                            className="py-2 bg-black/40 border border-blood text-blood text-xs font-bold rounded disabled:opacity-30 active:bg-blood active:text-black transition"
+                        >
+                            УБРАТЬ МОИ МЕТКИ
+                        </button>
+                    )}
                 </div>
             );
         }
@@ -1695,7 +2077,7 @@
         }
 
         // ===== ИСПРАВЛЕННЫЙ JammingTab с гарантированным рендером после мини-игр =====
-        function JammingTab({ jamState, setJamState, jamTimeLeft, scanState, setScanState, scanTimeLeft }) {
+        function JammingTab({ jamStatus, setJamStatus, jamTimer, setJamTimer, scanStatus, setScanStatus, scanTimer, setScanTimer }) {
             const [mode, setMode] = useState('listen');
             const noiseRef = useRef(null);
             
@@ -1725,17 +2107,17 @@
             const cursorSpeedRef = useRef(cursorSpeed);
             cursorSpeedRef.current = cursorSpeed;
 
-            useEffect(() => { window.scanStateGlobal = scanState; }, [scanState]);
+            useEffect(() => { window.scanStateGlobal = scanStatus; }, [scanStatus]);
             
             useEffect(() => {
                 try {
-                    if (scanState === 'active' || jamState === 'active') {
-                        if (!noiseRef.current) { noiseRef.current = createNoiseSource({ type: scanState === 'active' ? 'white' : 'pink' }); noiseRef.current.setVolume(scanState === 'active' ? 0.15 : 0.5); } 
-                        else { noiseRef.current.setVolume(scanState === 'active' ? 0.15 : 0.5); }
+                    if (scanStatus === 'active' || jamStatus === 'active') {
+                        if (!noiseRef.current) { noiseRef.current = createNoiseSource({ type: scanStatus === 'active' ? 'white' : 'pink' }); noiseRef.current.setVolume(scanStatus === 'active' ? 0.15 : 0.5); } 
+                        else { noiseRef.current.setVolume(scanStatus === 'active' ? 0.15 : 0.5); }
                     } else { if (noiseRef.current) { noiseRef.current.stop(); noiseRef.current = null; } }
                 } catch (err) {}
                 return () => { try { if (noiseRef.current) { noiseRef.current.stop(); noiseRef.current = null; } } catch(e) {} };
-            }, [scanState, jamState]);
+            }, [scanStatus, jamStatus]);
 
             // ===== Запуск мини-игры ОСЦИЛЛОГРАФ =====
             const startOscGame = () => {
@@ -1753,21 +2135,22 @@
                 if (!oscActive) return;
                 
                 const timer = setInterval(() => {
-                    setOscTimeLeft(prev => {
-                        if (prev <= 1) {
-                            setOscActive(false);
-                            setHackProgress(0); // Сброс прогресса при проигрыше
-                            playErrorSound();
-                            setScanState('cooldown');
-                            setScanTimeLeft(15);
-                            return 0;
-                        }
-                        return prev - 1;
-                    });
+                    setOscTimeLeft(prev => (prev > 0 ? prev - 1 : 0));
                 }, 1000);
                 
                 return () => clearInterval(timer);
             }, [oscActive]);
+
+            // Проигрыш осциллографа по времени -> КД 15 секунд
+            useEffect(() => {
+                if (oscActive && oscTimeLeft === 0) {
+                    setOscActive(false);
+                    setHackProgress(0); // Сброс прогресса при проигрыше
+                    playErrorSound();
+                    setScanStatus('cooldown');
+                    setScanTimer(15);
+                }
+            }, [oscActive, oscTimeLeft, setScanStatus, setScanTimer]);
             
             // Прогресс взлома
             useEffect(() => {
@@ -1787,16 +2170,16 @@
                 return () => clearInterval(interval);
             }, [oscActive]);
             
-            // Проверка победы осциллографа
+            // Проверка победы осциллографа -> active на 240 секунд (4 мин)
             useEffect(() => {
                 if (oscActive && hackProgress >= 100) {
                     setOscActive(false);
                     setHackProgress(0); // Сброс прогресса при победе
                     playRoger();
-                    setScanState('active');
-                    setScanTimeLeft(240);
+                    setScanStatus('active');
+                    setScanTimer(240);
                 }
-            }, [oscActive, hackProgress]);
+            }, [oscActive, hackProgress, setScanStatus, setScanTimer]);
             
             // ===== Запуск мини-игры КАЛИБРОВКА =====
             const startCalibGame = () => {
@@ -1839,32 +2222,33 @@
                 if (!calibActive) return;
                 
                 const timer = setInterval(() => {
-                    setCalibTimeLeft(prev => {
-                        if (prev <= 1) {
-                            setCalibActive(false);
-                            setLitNodes(0); // Сброс узлов при проигрыше
-                            playErrorSound();
-                            setJamState('cooldown');
-                            setJamTimeLeft(15);
-                            return 0;
-                        }
-                        return prev - 1;
-                    });
+                    setCalibTimeLeft(prev => (prev > 0 ? prev - 1 : 0));
                 }, 1000);
                 
                 return () => clearInterval(timer);
             }, [calibActive]);
+
+            // Проигрыш калибровки по времени -> КД 15 секунд
+            useEffect(() => {
+                if (calibActive && calibTimeLeft === 0) {
+                    setCalibActive(false);
+                    setLitNodes(0); // Сброс узлов при проигрыше
+                    playErrorSound();
+                    setJamStatus('cooldown');
+                    setJamTimer(15);
+                }
+            }, [calibActive, calibTimeLeft, setJamStatus, setJamTimer]);
             
-            // Проверка победы калибровки
+            // Проверка победы калибровки -> active на 240 секунд (4 мин)
             useEffect(() => {
                 if (calibActive && litNodes >= 4) {
                     setCalibActive(false);
                     setLitNodes(0); // Сброс узлов при победе
                     playRoger();
-                    setJamState('active');
-                    setJamTimeLeft(240);
+                    setJamStatus('active');
+                    setJamTimer(240);
                 }
-            }, [calibActive, litNodes]);
+            }, [calibActive, litNodes, setJamStatus, setJamTimer]);
             
             // Подача импульса
             const handleImpulse = () => {
@@ -1894,22 +2278,24 @@
                 return `M ${points.join(' L ')}`;
             };
 
-            // Функции остановки
+            // Досрочная остановка -> автоматически переводит в cooldown на 180 секунд (3 мин)
             const stopScan = () => {
                 playClick();
-                setScanState('idle');
+                setScanStatus('cooldown');
+                setScanTimer(180);
             };
             
             const stopJam = () => {
                 playClick();
-                setJamState('idle');
+                setJamStatus('cooldown');
+                setJamTimer(180);
             };
 
             return (
                 <div className="h-full flex flex-col p-3 gap-3">
                     <div className="flex bg-black/40 rounded border border-khaki overflow-hidden">
-                        <button onClick={() => { playClick(); setMode('listen'); }} className={`flex-1 py-3 flex items-center justify-center gap-2 text-sm tracking-widest ${mode === 'listen' ? 'bg-tactical text-black font-bold' : 'text-tactical/60'}`}>ПЕРЕХВАТ</button>
-                        <button onClick={() => { playClick(); setMode('jam'); }} className={`flex-1 py-3 flex items-center justify-center gap-2 text-sm tracking-widest ${mode === 'jam' ? 'bg-blood text-white font-bold' : 'text-tactical/60'}`}>РЭБ</button>
+                        <button onClick={() => { playClick(); setCalibActive(false); setLitNodes(0); setMode('listen'); }} className={`flex-1 py-3 flex items-center justify-center gap-2 text-sm tracking-widest ${mode === 'listen' ? 'bg-tactical text-black font-bold' : 'text-tactical/60'}`}>ПЕРЕХВАТ</button>
+                        <button onClick={() => { playClick(); setOscActive(false); setHackProgress(0); setMode('jam'); }} className={`flex-1 py-3 flex items-center justify-center gap-2 text-sm tracking-widest ${mode === 'jam' ? 'bg-blood text-white font-bold' : 'text-tactical/60'}`}>РЭБ</button>
                     </div>
                     
                     {mode === 'listen' && (
@@ -1973,11 +2359,11 @@
                                         </div>
                                     </div>
                                 </>
-                            ) : scanState === 'active' ? (
+                            ) : scanStatus === 'active' ? (
                                 <>
                                     <div className="bg-tactical/20 border-2 border-tactical rounded-lg p-4 text-center shadow-[0_0_20px_rgba(0,255,65,0.3)]">
                                         <div className="text-3xl font-bold text-tactical mb-2 drop-shadow-[0_0_8px_#00ff41]">📡 ПЕРЕХВАТ АКТИВЕН</div>
-                                        <div className="text-lg text-tactical font-bold">ОСТАЛОСЬ: {formatTime(scanTimeLeft)}</div>
+                                        <div className="text-lg text-tactical font-bold">ОСТАЛОСЬ: {formatTime(scanTimer)}</div>
                                         <div className="text-[10px] text-tactical/60 mt-2 tracking-widest">ВРАЖЕСКИЙ ЭФИР ОТКРЫТ</div>
                                     </div>
                                     <button 
@@ -1987,12 +2373,12 @@
                                         ⏹ ОСТАНОВИТЬ ПЕРЕХВАТ
                                     </button>
                                 </>
-                            ) : scanState === 'cooldown' ? (
+                            ) : scanStatus === 'cooldown' ? (
                                 <button 
                                     disabled
                                     className="py-4 rounded-xl border-2 font-bold tracking-widest text-lg bg-black/40 border-khaki text-khaki cursor-not-allowed"
                                 >
-                                    ⏳ ПЕРЕЗАРЯДКА ПЕРЕХВАТА: {formatTime(scanTimeLeft)}
+                                    ⏳ ПЕРЕЗАРЯДКА: {formatTime(scanTimer)}
                                 </button>
                             ) : (
                                 <>
@@ -2056,12 +2442,12 @@
                                         ⚡ ПОДАТЬ ИМПУЛЬС
                                     </button>
                                 </>
-                            ) : jamState === 'active' ? (
+                            ) : jamStatus === 'active' ? (
                                 <>
                                     <div className="bg-blood/20 border-2 border-blood rounded-lg p-4 text-center pulse-red shadow-[0_0_20px_rgba(255,42,42,0.4)]">
                                         <div className="text-3xl font-bold text-blood mb-2">⚠ РЭБ АКТИВЕН</div>
                                         <div className="text-lg text-blood font-bold">ЭФИР ПОДАВЛЕН</div>
-                                        <div className="text-xl text-blood mt-2 font-bold tracking-widest">ОСТАЛОСЬ: {formatTime(jamTimeLeft)}</div>
+                                        <div className="text-xl text-blood mt-2 font-bold tracking-widest">ОСТАЛОСЬ: {formatTime(jamTimer)}</div>
                                     </div>
                                     <button 
                                         onClick={stopJam}
@@ -2070,12 +2456,12 @@
                                         ⏹ ВЫКЛЮЧИТЬ РЭБ
                                     </button>
                                 </>
-                            ) : jamState === 'cooldown' ? (
+                            ) : jamStatus === 'cooldown' ? (
                                 <button 
                                     disabled
                                     className="py-4 rounded-xl border-2 font-bold tracking-widest text-lg bg-black/40 border-khaki text-khaki cursor-not-allowed"
                                 >
-                                    ⏳ ПЕРЕЗАРЯДКА РЭБ: {formatTime(jamTimeLeft)}
+                                    ⏳ ПЕРЕЗАРЯДКА: {formatTime(jamTimer)}
                                 </button>
                             ) : (
                                 <>
@@ -2189,6 +2575,7 @@
             
             const impact = (c) => {
                 try {
+                    playArtilleryImpact();
                     if (mapRef.current && circleRef.current) mapRef.current.removeLayer(circleRef.current);
                     if (mapRef.current) {
                         circleRef.current = L.circle([c.lat, c.lng], { radius: c.radius, color: '#ff2a2a', fillColor: '#ff2a2a', fillOpacity: 0.3, weight: 2 }).addTo(mapRef.current);
@@ -2204,6 +2591,7 @@
                     } else if (dist <= c.radius) {
                         setConcussed(true);
                         playConcussion(15);
+                        if (navigator.vibrate) navigator.vibrate(1500);
                         setTimeout(() => setConcussed(false), 15000);
                     } else {
                         alert(`Внимание! Артудар в ${dist.toFixed(0)} м от вас.`);
@@ -2217,6 +2605,7 @@
                     const s = STRIKES[strikeType];
                     const strike = { kind: strikeType, lat: target.lat, lng: target.lng, radius: s.radius, eta: s.eta, startedAt: Date.now(), team };
                     api.sendEvent('strike', strike);
+                    triggerArtilleryAlert();
                     setCountdown({ ...strike, remaining: s.eta });
                     setCooldown(60);
                     const cd = setInterval(() => setCooldown((c) => { if (c <= 1) { clearInterval(cd); return 0; } return c - 1; }), 1000);
@@ -2424,9 +2813,9 @@
             
             const [isRoundMenuOpen, setIsRoundMenuOpen] = useState(false);
             
-            const [personalLives, setPersonalLives] = useState(savedState?.personalLives || 3);
-            const [teamLivesBlue, setTeamLivesBlue] = useState(savedState?.teamLivesBlue || 20);
-            const [teamLivesRed, setTeamLivesRed] = useState(savedState?.teamLivesRed || 20);
+            const [personalLives, setPersonalLives] = useState(savedState?.personalLives ?? 3);
+            const [teamLivesBlue, setTeamLivesBlue] = useState(savedState?.teamLivesBlue ?? 20);
+            const [teamLivesRed, setTeamLivesRed] = useState(savedState?.teamLivesRed ?? 20);
             const [winnerTeam, setWinnerTeam] = useState(null);
             
             const [lobbyPlayers, setLobbyPlayers] = useState([]);
@@ -2441,11 +2830,17 @@
             const [jamming, setJamming] = useState({ active: false, mode: null });
             const [concussed, setConcussed] = useState(false);
             const [log, setLog] = useState([]);
-            const [jamState, setJamState] = useState('idle');
-            const [jamTimeLeft, setJamTimeLeft] = useState(240);
-            const [scanState, setScanState] = useState('idle');
-            const [scanTimeLeft, setScanTimeLeft] = useState(240);
+            const [jamStatus, setJamStatus] = useState('idle');
+            const [jamTimer, setJamTimer] = useState(0);
+            const [scanStatus, setScanStatus] = useState('idle');
+            const [scanTimer, setScanTimer] = useState(0);
             const [sniperCooldown, setSniperCooldown] = useState(0);
+
+            const myLives = lifeType === 'personal'
+                ? personalLives
+                : (team === 'red' ? teamLivesRed : teamLivesBlue);
+            const isEliminated = typeof myLives === 'number' && myLives <= 0;
+            const isObserver = isDead && isEliminated;
 
             const screenRef = useRef(screen);
             screenRef.current = screen;
@@ -2460,9 +2855,50 @@
             const encKeyRef = useRef(encKey);
             encKeyRef.current = encKey;
 
+            const isDeadRef = useRef(isDead);
+            isDeadRef.current = isDead;
+            const isEliminatedRef = useRef(isEliminated);
+            isEliminatedRef.current = isEliminated;
+            const presenceGpsRef = useRef(null);
+            presenceGpsRef.current = mockGps || gps;
+            const { heading: presenceHeading } = useHeading();
+            const presenceHeadingRef = useRef(null);
+            presenceHeadingRef.current = presenceHeading;
+
+            const artyPosRef = useRef(null);
+            artyPosRef.current = mockGps || gps;
+            const artyImpactTimersRef = useRef([]);
+
             useEffect(() => {
                 api.onRx = () => setRxCount(c => c + 1);
                 return () => { api.onRx = null; };
+            }, []);
+
+            useEffect(() => {
+                const unsubStrike = api.subscribe('strike', (s) => {
+                    try {
+                        if (!s || typeof s.lat !== 'number' || typeof s.lng !== 'number') return;
+                        const pos = artyPosRef.current;
+                        const alertRadius = Math.max(Number(s.radius) || 0, ARTY_ALERT_RADIUS);
+                        if (pos && haversine(pos, { lat: s.lat, lng: s.lng }) > alertRadius) return;
+                        triggerArtilleryAlert();
+                        const impactDelay = Math.max(0, ((Number(s.startedAt) || Date.now()) + (Number(s.eta) || 0) * 1000) - Date.now());
+                        const timer = setTimeout(() => {
+                            artyImpactTimersRef.current = artyImpactTimersRef.current.filter(t => t !== timer);
+                            playArtilleryImpact();
+                            const p = artyPosRef.current;
+                            if (p && haversine(p, { lat: s.lat, lng: s.lng }) <= (Number(s.radius) || 0)) {
+                                if (navigator.vibrate) navigator.vibrate(1500);
+                            }
+                        }, impactDelay);
+                        artyImpactTimersRef.current.push(timer);
+                    } catch (err) {}
+                });
+                return () => {
+                    unsubStrike();
+                    artyImpactTimersRef.current.forEach(t => clearTimeout(t));
+                    artyImpactTimersRef.current = [];
+                };
             }, []);
 
             useEffect(() => {
@@ -2486,11 +2922,13 @@
                     team,
                     role,
                     isHost,
+                    isDead,
+                    isEliminated,
                     matchStarted: matchStartedRef.current,
                     settings: { radioFormat, gameMode, lifeType, livesCount, roundDuration },
                     capturePoints
                 };
-            }, [callsign, team, role, isHost, radioFormat, gameMode, lifeType, livesCount, capturePoints, roundDuration]);
+            }, [callsign, team, role, isHost, isDead, isEliminated, radioFormat, gameMode, lifeType, livesCount, capturePoints, roundDuration]);
 
             useEffect(() => {
                 if (roomCode) {
@@ -2554,8 +2992,10 @@
                 setIsDead(false);
                 setMarkers([]);
                 setLog([]);
-                setJamState('idle');
-                setScanState('idle');
+                setJamStatus('idle');
+                setJamTimer(0);
+                setScanStatus('idle');
+                setScanTimer(0);
                 setSniperCooldown(0);
                 setConcussed(false);
                 setJamming({ active: false, mode: null });
@@ -2594,7 +3034,12 @@
                     setWinnerTeam(null);
                     setMatchEndReason(null);
                     setIsDead(false);
+                    setJamStatus('idle');
+                    setJamTimer(0);
+                    setScanStatus('idle');
+                    setScanTimer(0);
                     setIsRoundMenuOpen(false);
+                    setTab('radio');
                     setScreen('battle');
                     playStartSound();
                 });
@@ -2616,8 +3061,10 @@
                     setIsDead(false);
                     setMarkers([]);
                     setLog([]);
-                    setJamState('idle');
-                    setScanState('idle');
+                    setJamStatus('idle');
+                    setJamTimer(0);
+                    setScanStatus('idle');
+                    setScanTimer(0);
                     setSniperCooldown(0);
                     setConcussed(false);
                     setJamming({ active: false, mode: null });
@@ -2651,8 +3098,15 @@
                 if (!roomCode || (screen !== 'lobby' && screen !== 'battle')) return;
                 
                 const sendPresence = () => {
+                    const pos = presenceGpsRef.current;
                     api.sendEvent('presence', {
                         ...latestPresenceRef.current,
+                        isDead: isDeadRef.current,
+                        isEliminated: isEliminatedRef.current,
+                        gps: pos && typeof pos.lat === 'number' && typeof pos.lng === 'number'
+                            ? { lat: pos.lat, lng: pos.lng, accuracy: Number(pos.accuracy) || 10 }
+                            : null,
+                        heading: presenceHeadingRef.current,
                         lastSeen: Date.now()
                     });
                 };
@@ -2681,6 +3135,22 @@
                     api.sendEvent('player_leave', { senderId: mySenderId });
                 };
             }, [roomCode, screen]);
+
+            const hasMockGps = Boolean(mockGps);
+            useEffect(() => {
+                if (!roomCode || (screen !== 'lobby' && screen !== 'battle')) return;
+                const pos = presenceGpsRef.current;
+                api.sendEvent('presence', {
+                    ...latestPresenceRef.current,
+                    isDead,
+                    isEliminated,
+                    gps: pos && typeof pos.lat === 'number' && typeof pos.lng === 'number'
+                        ? { lat: pos.lat, lng: pos.lng, accuracy: Number(pos.accuracy) || 10 }
+                        : null,
+                    heading: presenceHeadingRef.current,
+                    lastSeen: Date.now()
+                });
+            }, [isDead, isEliminated, team, callsign, role, hasMockGps, roomCode, screen]);
 
             useEffect(() => {
                 const unsubPresence = api.subscribe('presence', (data) => {
@@ -2724,7 +3194,7 @@
                 });
 
                 const unsubCasualty = api.subscribe('casualty', (data) => {
-                    const alertMsg = { time: new Date().toTimeString().slice(0, 5), callsign: 'СИСТЕМА', text: `ПОТЕРЯ БОЙЦА! Убит игрок: ${data.callsign}`, type: 'alert', timestamp: Date.now() };
+                    const alertMsg = { time: new Date().toTimeString().slice(0, 5), callsign: 'СИСТЕМА', text: `ПОТЕРЯ БОЙЦА! Убит игрок: ${data.callsign}`, type: 'alert', category: 'casualty', team: data.team, timestamp: Date.now() };
                     setLog(prev => [alertMsg, ...prev]);
                     if (data.lifeType === 'personal') {
                         if (data.team === 'blue') {
@@ -2754,7 +3224,7 @@
                     }
                 });
                 const unsubSniper = api.subscribe('sniper_kill', (data) => {
-                    const alertMsg = { time: new Date().toTimeString().slice(0, 5), callsign: 'СНАЙПЕР', text: `Внимание! Снайпер ${data.sniper} тихо устранил цель: ${data.target}!`, type: 'alert', timestamp: Date.now() };
+                    const alertMsg = { time: new Date().toTimeString().slice(0, 5), callsign: 'СНАЙПЕР', text: `Внимание! Снайпер ${data.sniper} тихо устранил цель: ${data.target}!`, type: 'alert', category: 'sniper', team: data.team, timestamp: Date.now() };
                     setLog(prev => [alertMsg, ...prev]);
                     if (data.target === callsign) { playDeathSound(); setIsDead(true); }
                     if (data.sniper === callsign) setSniperCooldown(30);
@@ -2802,29 +3272,52 @@
                 }
             }, [radioFormat, role]);
 
+            // Трансляция состояния РЭБ по MQTT
             useEffect(() => {
-                let interval;
-                if (jamState === 'active') {
-                    interval = setInterval(() => setJamTimeLeft(prev => { if (prev <= 1) { setJamState('cooldown'); return 240; } return prev - 1; }), 1000);
+                if (jamStatus === 'active') {
                     api.sendEvent('jamming', { active: true, mode: 'all', encKey, team });
-                } else if (jamState === 'cooldown') {
-                    interval = setInterval(() => setJamTimeLeft(prev => { if (prev <= 1) { setJamState('idle'); return 240; } return prev - 1; }), 1000);
-                    api.sendEvent('jamming', { active: false, mode: null, encKey, team });
                 } else {
                     api.sendEvent('jamming', { active: false, mode: null, encKey, team });
                 }
-                return () => { if (interval) clearInterval(interval); };
-            }, [jamState, encKey, team]);
+            }, [jamStatus, encKey, team]);
 
+            // Глобальный таймер РЭБ (1 раз в секунду, не сбрасывается при смене вкладок)
             useEffect(() => {
-                let interval;
-                if (scanState === 'active') {
-                    interval = setInterval(() => setScanTimeLeft(prev => { if (prev <= 1) { setScanState('cooldown'); return 180; } return prev - 1; }), 1000);
-                } else if (scanState === 'cooldown') {
-                    interval = setInterval(() => setScanTimeLeft(prev => { if (prev <= 1) { setScanState('idle'); return 240; } return prev - 1; }), 1000);
+                if (jamStatus === 'idle') return;
+                const interval = setInterval(() => {
+                    setJamTimer(prev => (prev > 0 ? prev - 1 : 0));
+                }, 1000);
+                return () => clearInterval(interval);
+            }, [jamStatus]);
+
+            // Переходы статусов РЭБ: active (240с) -> cooldown (180с) -> idle (0с)
+            useEffect(() => {
+                if (jamStatus === 'active' && jamTimer === 0) {
+                    setJamStatus('cooldown');
+                    setJamTimer(180);
+                } else if (jamStatus === 'cooldown' && jamTimer === 0) {
+                    setJamStatus('idle');
                 }
-                return () => { if (interval) clearInterval(interval); };
-            }, [scanState]);
+            }, [jamStatus, jamTimer]);
+
+            // Глобальный таймер Перехвата (1 раз в секунду, не сбрасывается при смене вкладок)
+            useEffect(() => {
+                if (scanStatus === 'idle') return;
+                const interval = setInterval(() => {
+                    setScanTimer(prev => (prev > 0 ? prev - 1 : 0));
+                }, 1000);
+                return () => clearInterval(interval);
+            }, [scanStatus]);
+
+            // Переходы статусов Перехвата: active (240с) -> cooldown (180с) -> idle (0с)
+            useEffect(() => {
+                if (scanStatus === 'active' && scanTimer === 0) {
+                    setScanStatus('cooldown');
+                    setScanTimer(180);
+                } else if (scanStatus === 'cooldown' && scanTimer === 0) {
+                    setScanStatus('idle');
+                }
+            }, [scanStatus, scanTimer]);
 
             useEffect(() => {
                 if (sniperCooldown <= 0) return;
@@ -2870,6 +3363,10 @@
                 setIsDead(false);
                 setMarkers([]);
                 setRxCount(0);
+                setJamStatus('idle');
+                setJamTimer(0);
+                setScanStatus('idle');
+                setScanTimer(0);
             };
 
             const updateSettings = (key, value) => {
@@ -2906,7 +3403,12 @@
                 setWinnerTeam(null);
                 setMatchEndReason(null);
                 setIsDead(false);
+                setJamStatus('idle');
+                setJamTimer(0);
+                setScanStatus('idle');
+                setScanTimer(0);
                 setIsRoundMenuOpen(false);
+                setTab('radio');
                 setScreen('battle');
                 playStartSound();
             };
@@ -2955,11 +3457,12 @@
             ];
             
             const visibleTabs = allTabs.filter(t => {
+                if (isObserver) return t.id === 'radio' || t.id === 'map';
                 if (t.id === 'map' && radioFormat === 'no_map') return false;
                 return t.allowed.includes(role);
             });
             
-            useEffect(() => { if (!visibleTabs.find(t => t.id === tab)) setTab('radio'); }, [role, tab, visibleTabs, radioFormat]);
+            useEffect(() => { if (!visibleTabs.find(t => t.id === tab)) setTab('radio'); }, [role, tab, visibleTabs, radioFormat, isObserver]);
 
             if (screen === 'login') {
                 return <LoginScreen callsign={callsign} setCallsign={setCallsign} onJoin={handleJoinLobby} onCreate={handleCreateLobby} />;
@@ -3048,19 +3551,36 @@
                 );
             }
 
-            if (isDead) {
-                const isEliminated = lifeType === 'personal' && personalLives === 0;
+            if (isDead && !isObserver) {
                 return (
-                    <div className="h-full w-full flex flex-col bg-black items-center justify-center text-blood p-6 text-center">
-                        <div className="text-6xl mb-4 blink-red">☠</div>
-                        <h1 className="text-3xl sm:text-4xl font-bold tracking-widest mb-2">ВЫ ВЫБЫЛИ</h1>
-                        <p className="text-xl text-blood/70 mb-4">ПОТЕРЯ БОЙЦА: {callsign}</p>
-                        {lifeType === 'personal' && <div className="text-2xl font-bold mb-6">ОСТАЛОСЬ ЖИЗНЕЙ: {personalLives === 'inf' ? '∞' : personalLives}</div>}
-                        {isEliminated ? (
-                            <div className="px-8 py-4 bg-black border-2 border-khaki text-khaki font-bold tracking-widest text-lg">ЖИЗНИ ЗАКОНЧИЛИСЬ (ВЫБЫЛ ДО КОНЦА РАУНДА)</div>
-                        ) : (
-                            <button onClick={() => { playClick(); setIsDead(false); }} className="px-8 py-4 bg-black border-2 border-tactical text-tactical font-bold tracking-widest text-lg hover:bg-tactical hover:text-black transition-colors">ВЕРНУТЬСЯ В СТРОЙ (РЕСПАВН)</button>
-                        )}
+                    <div className="h-full w-full flex flex-col bg-hull text-tactical font-mono">
+                        <div className="bg-blood/20 border-b-2 border-blood px-3 py-2 flex items-center justify-between gap-2 shrink-0">
+                            <div className="flex items-center gap-2 min-w-0">
+                                <button onClick={handleMenuClick} className="p-1.5 bg-black/40 rounded border border-khaki text-amber hover:bg-amber hover:text-black transition shrink-0" title="Меню раунда">🏛️</button>
+                                <span className="text-2xl shrink-0">☠</span>
+                                <div className="min-w-0">
+                                    <div className="text-blood font-bold tracking-widest text-xs sm:text-sm truncate">ВЫ УБИТЫ • ОЖИДАНИЕ РЕСПАВНА</div>
+                                    <div className="text-[10px] text-amber truncate">
+                                        {callsign}
+                                        {lifeType === 'personal' && ` • ЖИЗНЕЙ: ${personalLives === 'inf' ? '∞' : personalLives}`}
+                                        {lifeType === 'team' && ` • 🔵 ${teamLivesBlue === 'inf' ? '∞' : teamLivesBlue} | 🔴 ${teamLivesRed === 'inf' ? '∞' : teamLivesRed}`}
+                                    </div>
+                                </div>
+                            </div>
+                            <button
+                                onClick={() => { playClick(); setIsDead(false); }}
+                                className="px-3 py-2 bg-black border-2 border-tactical text-tactical font-bold text-[11px] rounded tracking-wider hover:bg-tactical hover:text-black transition-colors shrink-0"
+                            >
+                                ВЕРНУТЬСЯ В СТРОЙ (РЕСПАВН)
+                            </button>
+                        </div>
+                        <main className="flex-1 overflow-hidden relative">
+                            <RadioTab
+                                gps={gps} mockGps={mockGps} jamming={jamming} concussed={concussed}
+                                callsign={callsign} isDead={true} isEliminated={false} isObserver={false}
+                                onDie={handleDeath} externalLog={log} role={role} encKey={encKey} team={team}
+                            />
+                        </main>
                     </div>
                 );
             }
@@ -3078,14 +3598,21 @@
                         isMatchStarted={isMatchStarted}
                         roundDuration={roundDuration}
                         matchStartTime={matchStartTime}
+                        isObserver={isObserver}
                     />
                     <main className="flex-1 overflow-hidden relative">
-                        {tab === 'radio' && <RadioTab gps={gps} mockGps={mockGps} jamming={jamming} concussed={concussed} callsign={callsign} isDead={isDead} onDie={handleDeath} externalLog={log} role={role} encKey={encKey} team={team} />}
-                        {tab === 'map' && <MapTab tab={tab} role={role} gps={gps} mockGps={mockGps} encKey={encKey} callsign={callsign} team={team} gameMode={gameMode} capturePoints={capturePoints} markers={markers} setMarkers={setMarkers} cooldownUntil={cooldownUntil} setCooldownUntil={setCooldownUntil} />}
-                        {tab === 'scout_spot' && <ScoutSpotTab gps={gps} mockGps={mockGps} callsign={callsign} encKey={encKey} team={team} />}
-                        {tab === 'sniper_scope' && <SniperScopeTab callsign={callsign} encKey={encKey} onSniperKill={handleSniperKill} sniperCooldown={sniperCooldown} team={team} />}
-                        {tab === 'jamming' && <JammingTab jamState={jamState} setJamState={setJamState} jamTimeLeft={jamTimeLeft} scanState={scanState} setScanState={setScanState} scanTimeLeft={scanTimeLeft} />}
-                        {tab === 'arty' && <ArtilleryTab gps={gps} mockGps={mockGps} setConcussed={setConcussed} team={team} />}
+                        <div className={tab === 'radio' ? 'h-full' : 'hidden'}>
+                            <RadioTab
+                                gps={gps} mockGps={mockGps} jamming={jamming} concussed={concussed}
+                                callsign={callsign} isDead={isDead} isEliminated={isEliminated} isObserver={isObserver}
+                                onDie={handleDeath} externalLog={log} role={role} encKey={encKey} team={team}
+                            />
+                        </div>
+                        {tab === 'map' && <MapTab tab={tab} role={role} gps={gps} mockGps={mockGps} encKey={encKey} callsign={callsign} team={team} gameMode={gameMode} capturePoints={capturePoints} markers={markers} setMarkers={setMarkers} cooldownUntil={cooldownUntil} setCooldownUntil={setCooldownUntil} isObserver={isObserver} lobbyPlayers={lobbyPlayers} />}
+                        {!isObserver && tab === 'scout_spot' && <ScoutSpotTab gps={gps} mockGps={mockGps} callsign={callsign} encKey={encKey} team={team} />}
+                        {!isObserver && tab === 'sniper_scope' && <SniperScopeTab callsign={callsign} encKey={encKey} onSniperKill={handleSniperKill} sniperCooldown={sniperCooldown} team={team} />}
+                        {!isObserver && tab === 'jamming' && <JammingTab jamStatus={jamStatus} setJamStatus={setJamStatus} jamTimer={jamTimer} setJamTimer={setJamTimer} scanStatus={scanStatus} setScanStatus={setScanStatus} scanTimer={scanTimer} setScanTimer={setScanTimer} />}
+                        {!isObserver && tab === 'arty' && <ArtilleryTab gps={gps} mockGps={mockGps} setConcussed={setConcussed} team={team} />}
                     </main>
                     <nav className="flex border-t-2 border-khaki bg-hull-light shrink-0 overflow-x-auto">
                         {visibleTabs.map((t) => (
