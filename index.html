@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="ru" class="dark">
 <head>
@@ -494,6 +493,28 @@
             } catch (err) { console.error("playRoger error:", err); }
         }
 
+        function playRescueSignal() {
+            try {
+                const { ctx, eventGain } = getCtx();
+                if (!ctx || !eventGain) return;
+                const t = ctx.currentTime;
+                [0, 0.45].forEach((offset) => {
+                    [700, 1000, 1400].forEach((f, i) => {
+                        const osc = ctx.createOscillator();
+                        const gain = ctx.createGain();
+                        osc.type = 'sine';
+                        osc.frequency.value = f;
+                        const start = t + offset + i * 0.12;
+                        gain.gain.setValueAtTime(0, start);
+                        gain.gain.linearRampToValueAtTime(0.5, start + 0.02);
+                        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.14);
+                        osc.connect(gain).connect(eventGain);
+                        osc.start(start); osc.stop(start + 0.16);
+                    });
+                });
+            } catch (err) { console.error("playRescueSignal error:", err); }
+        }
+
         function playDeathSound() {
             try {
                 const { ctx, eventGain } = getCtx();
@@ -888,11 +909,31 @@
         const formatFreq = (freq) => (freq === 0 ? '00.0' : Number(freq).toFixed(1));
 
         const ROLES_DATA = [
-            { id: 'fighter', label: 'БОЕЦ', icon: '🪖', desc: 'Рация, 1 метка на карте (60 сек, КД 15 сек).' },
+            { id: 'assault', label: 'ШТУРМОВИК', icon: '⚔️', desc: 'Стандартный боец: рация, 1 метка на карте (60 сек, КД 15 сек).' },
+            { id: 'defender', label: 'ЗАЩИТНИК', icon: '🛡️', desc: 'Стандартный боец: рация, 1 метка на карте (60 сек, КД 15 сек).' },
+            { id: 'machinegunner', label: 'ПУЛЕМЁТЧИК', icon: '🔫', desc: 'Стандартный боец: рация, 1 метка на карте (60 сек, КД 15 сек).' },
+            { id: 'grenadier', label: 'ГРЕНАДЁР', icon: '💣', desc: 'Стандартный боец: рация, 1 метка на карте (60 сек, КД 15 сек).' },
+            { id: 'engineer', label: 'ИНЖЕНЕР', icon: '🔧', desc: 'Стандартный боец: рация, 1 метка на карте (60 сек, КД 15 сек).' },
+            { id: 'berserker', label: 'БЕРСЕРК', icon: '🪓', desc: 'Стандартный боец: рация, 1 метка на карте (60 сек, КД 15 сек).' },
+            { id: 'medic', label: 'МЕДИК', icon: '⚕️', desc: 'Класс поддержки: рация, карта раненых союзников (🆘), спасение тяжелораненых.' },
             { id: 'scout', label: 'РАЗВЕДЧИК', icon: '🔭', desc: 'Рация, 4 тихие команды, 3 метки (120 сек, КД 10 сек), «Бинокль» (подсветка на 30 сек).' },
             { id: 'sniper', label: 'СНАЙПЕР', icon: '🎯', desc: 'Рация, 1 метка, «Прицел» для тихих устранений (КД 30 сек).' },
-            { id: 'radio', label: 'РАДИСТ', icon: '📡', desc: 'Рация, 3 метки, «РЭБ / Перехват» (4 мин), «Артиллерия».' }
+            { id: 'signalman', label: 'РАДИСТ', icon: '📡', desc: 'Рация, 3 метки, «РЭБ / Перехват» (4 мин), «Артиллерия».' }
         ];
+
+        const ALL_ROLE_IDS = ROLES_DATA.map(r => r.id);
+        // Классы со «стандартным» набором бойца (1 метка, 60 сек, КД 15 сек) + снайпер и медик
+        const SINGLE_MARKER_ROLES = ['assault', 'defender', 'machinegunner', 'grenadier', 'engineer', 'berserker', 'medic', 'sniper'];
+        const LEGACY_ROLE_MAP = { fighter: 'assault', radio: 'signalman' };
+
+        function normalizeRole(r) {
+            const mapped = LEGACY_ROLE_MAP[r] || r;
+            return ALL_ROLE_IDS.includes(mapped) ? mapped : 'assault';
+        }
+
+        function getRoleIcon(roleId) {
+            return ROLES_DATA.find(r => r.id === roleId)?.icon || '';
+        }
 
         function createPlayerIcon(heading, accuracy) {
             const rotation = (heading !== null && heading !== undefined) ? heading : 0;
@@ -916,13 +957,14 @@
             });
         }
 
-        function createObserverPlayerIcon(callsign, team, heading, accuracy) {
+        function createObserverPlayerIcon(callsign, team, heading, accuracy, role) {
             const rotation = (heading !== null && heading !== undefined) ? heading : 0;
             const color = team === 'blue' ? '#3b82f6' : team === 'red' ? '#ef4444' : '#ff8a1e';
             const glow = team === 'blue' ? 'rgba(59, 130, 246, 0.85)' : team === 'red' ? 'rgba(239, 68, 68, 0.85)' : 'rgba(255, 138, 30, 0.85)';
             const bgFill = team === 'blue' ? 'rgba(59, 130, 246, 0.18)' : team === 'red' ? 'rgba(239, 68, 68, 0.18)' : 'rgba(255, 138, 30, 0.18)';
             const borderFill = team === 'blue' ? 'rgba(59, 130, 246, 0.55)' : team === 'red' ? 'rgba(239, 68, 68, 0.55)' : 'rgba(255, 138, 30, 0.55)';
-            const safeCallsign = String(callsign || 'БОЕЦ').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+            const roleIcon = getRoleIcon(role);
+            const safeCallsign = String((roleIcon ? roleIcon + ' ' : '') + (callsign || 'ИГРОК')).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
             const accuracyRadius = Math.max(14, Math.min(accuracy || 20, 80));
 
             const html = `
@@ -996,7 +1038,7 @@
                             ← НАЗАД
                         </button>
                     </div>
-                    <div className="grid grid-cols-1 gap-4 flex-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 flex-1 content-start">
                         {availableRoles.map((r) => (
                             <button 
                                 key={r.id}
@@ -1128,8 +1170,9 @@
                                 {players.map((p, i) => (
                                     <div key={i} className="flex items-center justify-between bg-black/40 p-2 rounded border border-khaki">
                                         <div className="flex items-center gap-2">
-                                            <span className="text-tactical font-bold">{p.callsign}</span>
+                                            <span className="text-tactical font-bold">{getRoleIcon(p.role) && <span className="mr-1">{getRoleIcon(p.role)}</span>}{p.callsign}</span>
                                             {p.isHost && <span className="text-[9px] bg-amber text-black px-1 rounded font-bold">ХОСТ</span>}
+                                            {p.isWounded && !p.isDead && <span className="text-[9px] bg-blood text-white px-1 rounded font-bold">🩸 РАНЕН</span>}
                                         </div>
                                         <div className="flex items-center gap-2 text-xs">
                                             <span className={p.team === 'blue' ? 'text-teamBlue' : p.team === 'red' ? 'text-teamRed' : 'text-khaki'}>
@@ -1191,7 +1234,7 @@
                                 <button onClick={() => setTeam('red')} className={`py-3 rounded font-bold border-2 transition-all ${team === 'red' ? 'bg-teamRed border-teamRed text-white' : 'bg-black/40 border-khaki text-tactical/50'}`}>🔴 КРАСНЫЕ</button>
                             </div>
                             <button onClick={onOpenClasses} className="w-full py-3 bg-khaki text-black font-bold rounded hover:bg-amber transition flex items-center justify-center gap-2">
-                                <span>{ROLES_DATA.find(r => r.id === role)?.icon || '🪖'}</span> 
+                                <span>{ROLES_DATA.find(r => r.id === role)?.icon || '⚔️'}</span> 
                                 ВЫБРАТЬ КЛАСС: {ROLES_DATA.find(r => r.id === role)?.label || 'НЕ ВЫБРАН'}
                             </button>
                         </div>
@@ -1554,7 +1597,7 @@
             );
         }
 
-        function StatusBar({ gps, mockGps, setMockGps, callsign, role, roles, encKey, setEncKey, team, gameMode, onOpenMenu, onOpenSettings, onOpenClasses, lifeType, personalLives, teamLivesBlue, teamLivesRed, isMatchStarted, roundDuration, matchStartTime, isObserver = false }) {
+        function StatusBar({ gps, mockGps, setMockGps, callsign, role, roles, team, gameMode, onOpenMenu, onOpenSettings, onOpenClasses, lifeType, personalLives, teamLivesBlue, teamLivesRed, isMatchStarted, roundDuration, matchStartTime, isObserver = false, isWounded = false }) {
             const [mqttStatus, setMqttStatus] = useState('ПОДКЛЮЧЕНИЕ...');
             const remaining = useMatchTimer(isMatchStarted, roundDuration, matchStartTime);
             
@@ -1591,7 +1634,7 @@
                                 </button>
                             )}
                             <div className="flex-1 flex flex-col justify-center">
-                                <span className="text-amber font-bold tracking-wider text-sm">{callsign}</span>
+                                <span className="text-amber font-bold tracking-wider text-sm">{currentRoleData?.icon && <span className="mr-1">{currentRoleData.icon}</span>}{callsign}{isWounded && <span className="ml-1.5 text-[9px] bg-blood text-white px-1 py-0.5 rounded font-bold align-middle">🩸 РАНЕН</span>}</span>
                                 <span className={`text-[9px] ${isObserver ? 'text-amber font-bold' : 'text-tactical/70'}`}>{livesDisplay}</span>
                             </div>
                         </div>
@@ -1613,10 +1656,6 @@
                         </div>
                     ) : (
                         <div className="flex gap-2 items-center">
-                            <div className="flex items-center gap-1 bg-black/40 px-2 py-1 rounded border border-khaki shrink-0">
-                                <span className="text-amber/70 text-[10px]">КЛЮЧ:</span>
-                                <input type="text" maxLength={3} value={encKey} onChange={(e) => setEncKey(e.target.value.replace(/[^0-9]/g, ''))} className="bg-transparent outline-none text-amber w-8 text-center font-bold tracking-widest" placeholder="000" />
-                            </div>
                             <button onClick={onOpenClasses} className={`flex items-center gap-2 px-3 py-1.5 rounded border transition-all flex-1 justify-center ${team === 'blue' ? 'bg-teamBlue/20 border-teamBlue text-teamBlue' : team === 'red' ? 'bg-teamRed/20 border-teamRed text-teamRed' : 'bg-black/40 border-khaki text-tactical/70'}`}>
                                 <span>{currentRoleData?.icon}</span>
                                 <span className="font-bold">{currentRoleData?.label || 'ВЫБРАТЬ'}</span>
@@ -1629,7 +1668,8 @@
 
         function RadioTab({
             gps, mockGps, jamming, concussed, callsign, isDead, isEliminated = false, isObserver = false,
-            onDie, externalLog, role, encKey, team,
+            isWounded = false, onWounded,
+            onDie, externalLog, role, team,
             voiceVolume = 1.0, hardwarePtt = false, settingsOpen = false,
             listenBlue = true, setListenBlue,
             listenRed = true, setListenRed,
@@ -1639,10 +1679,11 @@
             const [ptt, setPtt] = useState(false);
             const [level, setLevel] = useState(0);
             const [localLog, setLocalLog] = useState([]);
+            const [deathModalOpen, setDeathModalOpen] = useState(false);
             
             const isDeadChannelMode = isDead || isObserver;
             const channel = isDeadChannelMode ? DEAD_CHANNEL : CHANNELS[chIdx];
-            const blocked = isDeadChannelMode ? false : (jamming.active || concussed);
+            const blocked = isDeadChannelMode ? false : (jamming.active || concussed || isWounded);
             
             const mediaStream = useRef(null);
             const mediaRecorder = useRef(null);
@@ -1655,7 +1696,6 @@
 
             const radioStateRef = useRef({
                 freq: channel.freq,
-                encKey,
                 team,
                 callsign,
                 role,
@@ -1671,7 +1711,6 @@
             useEffect(() => {
                 radioStateRef.current = {
                     freq: channel.freq,
-                    encKey,
                     team,
                     callsign,
                     role,
@@ -1684,7 +1723,7 @@
                     listenRed,
                     listenDead
                 };
-            }, [channel.freq, encKey, team, callsign, role, isDead, isEliminated, isObserver, isDeadChannelMode, voiceVolume, listenBlue, listenRed, listenDead]);
+            }, [channel.freq, team, callsign, role, isDead, isEliminated, isObserver, isDeadChannelMode, voiceVolume, listenBlue, listenRed, listenDead]);
 
             useEffect(() => {
                 const vol = clampVolume(voiceVolume);
@@ -1760,8 +1799,8 @@
                             api.sendEvent('voice', { 
                                 audioData: reader.result, 
                                 freq: isDeadTx ? 0.0 : state.freq, 
-                                encKey: isDeadTx ? '' : state.encKey, 
                                 callsign: state.callsign, 
+                                role: state.role,
                                 team: state.team,
                                 isDeadChannel: isDeadTx,
                                 isObserver: state.isObserver
@@ -1775,6 +1814,7 @@
                     setLocalLog(prev => [{ 
                         time: new Date().toTimeString().slice(0, 5), 
                         callsign: state.callsign, 
+                        role: state.role,
                         text: isDeadTx ? `[ПЕРЕДАЧА ☠] 00.0 МГц` : `[ПЕРЕДАЧА] ${formatFreq(state.freq)} МГц`, 
                         type: isDeadTx ? 'dead_tx' : 'tx', 
                         freq: isDeadTx ? 0.0 : state.freq,
@@ -1939,11 +1979,20 @@
                     } else if (state.isDead) {
                         canHear = isMsgDeadChannel;
                     } else {
+                        // Союзники своей команды всегда слышат друг друга на одном канале напрямую
                         canHear = !isMsgDeadChannel &&
-                            eventData.encKey === state.encKey &&
                             eventData.team === state.team &&
                             eventData.freq === state.freq;
+                        // Радист слушает врагов через мини-игру «Перехват»
+                        if (!canHear && !isMsgDeadChannel && state.role === 'signalman' &&
+                            window.scanStateGlobal === 'active' &&
+                            eventData.team && eventData.team !== state.team) {
+                            canHear = true;
+                        }
                     }
+
+                    const isIntercepted = canHear && !state.isObserver && !state.isDead &&
+                        eventData.team && eventData.team !== state.team && !isMsgDeadChannel;
 
                     if (canHear) {
                         try {
@@ -1958,12 +2007,15 @@
                             const teamIcon = eventData.team === 'blue' ? '🔵' : eventData.team === 'red' ? '🔴' : '☠';
                             const logText = isMsgDeadChannel
                                 ? `[МЕРТВЯК] 00.0 МГц`
-                                : state.isObserver
-                                    ? `[ГОЛОС ${teamIcon}] ${formatFreq(eventData.freq)} МГц`
-                                    : `[ГОЛОС] ${formatFreq(eventData.freq)} МГц`;
+                                : isIntercepted
+                                    ? `[ПЕРЕХВАТ 📡 ${teamIcon}] ${formatFreq(eventData.freq)} МГц`
+                                    : state.isObserver
+                                        ? `[ГОЛОС ${teamIcon}] ${formatFreq(eventData.freq)} МГц`
+                                        : `[ГОЛОС] ${formatFreq(eventData.freq)} МГц`;
                             setLocalLog(prev => [{ 
                                 time: new Date().toTimeString().slice(0, 5), 
                                 callsign: eventData.callsign, 
+                                role: eventData.role,
                                 text: logText, 
                                 type: isMsgDeadChannel ? 'dead_rx' : 'alert', 
                                 freq: isMsgDeadChannel ? 0.0 : eventData.freq,
@@ -1997,19 +2049,30 @@
                     } else if (state.isDead) {
                         canReceive = isMsgDeadChannel;
                     } else {
+                        // Доклады союзников своей команды принимаются напрямую, без ключа
                         canReceive = !isMsgDeadChannel &&
-                            eventData.encKey === state.encKey &&
                             eventData.team === state.team;
+                        // Радист слушает врагов через мини-игру «Перехват»
+                        if (!canReceive && !isMsgDeadChannel && state.role === 'signalman' &&
+                            window.scanStateGlobal === 'active' &&
+                            eventData.team && eventData.team !== state.team) {
+                            canReceive = true;
+                        }
                     }
+
+                    const isInterceptedMsg = canReceive && !state.isObserver && !state.isDead &&
+                        eventData.team && eventData.team !== state.team && !isMsgDeadChannel;
 
                     if (canReceive) {
                         const teamIcon = eventData.team === 'blue' ? '🔵' : eventData.team === 'red' ? '🔴' : '';
-                        const text = state.isObserver && teamIcon && !String(eventData.text || '').includes(teamIcon)
+                        let text = state.isObserver && teamIcon && !String(eventData.text || '').includes(teamIcon)
                             ? `${teamIcon} ${eventData.text}`
                             : eventData.text;
+                        if (isInterceptedMsg) text = `[ПЕРЕХВАТ 📡 ${teamIcon}] ${text}`;
                         setLocalLog(prev => [{ 
                             time: eventData.time || new Date().toTimeString().slice(0, 5), 
                             callsign: eventData.callsign, 
+                            role: eventData.role,
                             text, 
                             type: isMsgDeadChannel ? 'dead_rx' : 'alert', 
                             freq: isMsgDeadChannel ? 0.0 : eventData.freq,
@@ -2027,11 +2090,11 @@
                 const entry = { 
                     time: new Date().toTimeString().slice(0, 5), 
                     callsign: state.callsign, 
+                    role: state.role,
                     text, 
                     type: 'alert', 
                     timestamp: Date.now(), 
                     team: state.team,
-                    encKey: state.encKey,
                     freq: state.freq,
                     isDeadChannel: false
                 };
@@ -2130,7 +2193,7 @@
                             </>
                         ) : (
                             <>
-                                <div className="text-[10px] tracking-widest opacity-70">КАНАЛ {channel.name} | КЛЮЧ: {encKey || '---'}</div>
+                                <div className="text-[10px] tracking-widest opacity-70">КАНАЛ {channel.name} | КОМАНДНЫЙ ЭФИР</div>
                                 <div className="text-4xl font-bold text-tactical drop-shadow-[0_0_8px_#00ff41]">{formatFreq(channel.freq)}<span className="text-lg ml-1 opacity-70">МГц</span></div>
                                 <div className="flex items-center gap-2 mt-2">
                                     <button onClick={() => { playClick(); setChIdx((i) => (i - 1 + CHANNELS.length) % CHANNELS.length); }} className="w-8 h-8 rounded bg-khaki text-tactical flex items-center justify-center active:bg-amber active:text-black">-</button>
@@ -2148,7 +2211,7 @@
                                 : isDead
                                     ? '☠ КАНАЛ МЕРТВЯКА (00.0 МГц)'
                                     : blocked
-                                        ? '⚠ КАНАЛ ПОДАВЛЕН'
+                                        ? (isWounded ? '🩸 ВЫ РАНЕНЫ — ПЕРЕДАЧА ЗАБЛОКИРОВАНА' : '⚠ КАНАЛ ПОДАВЛЕН')
                                         : '○ СЛУШАЮ'}
                     </div>
                     {hardwarePtt && !blocked && (
@@ -2163,13 +2226,41 @@
                         })}
                     </div>
                     <button onPointerDown={(e) => { e.preventDefault(); pressStart(); }} onPointerUp={pressEnd} onPointerLeave={pressEnd} onPointerCancel={pressEnd} disabled={blocked} className={`min-h-[80px] rounded-2xl border-4 flex flex-col items-center justify-center gap-1 font-bold tracking-widest transition ${blocked ? 'bg-black/40 border-blood/50 text-blood/50' : ptt ? 'bg-blood border-blood text-white shadow-[0_0_30px_#ff2a2a]' : isDeadChannelMode ? 'bg-black/60 border-blood text-blood active:bg-blood active:text-white' : 'bg-khaki border-amber text-amber active:bg-amber active:text-black'}`}>
-                        <span className="text-base">{blocked ? 'ЗАБЛОКИРОВАНО' : isDeadChannelMode ? 'НАЖМИ И ГОВОРИ (00.0 МГц)' : 'НАЖМИ И ГОВОРИ (PTT)'}</span>
+                        <span className="text-base">{blocked ? (isWounded ? '🩸 РАНЕН — ЭФИР ЗАКРЫТ' : 'ЗАБЛОКИРОВАНО') : isDeadChannelMode ? 'НАЖМИ И ГОВОРИ (00.0 МГц)' : 'НАЖМИ И ГОВОРИ (PTT)'}</span>
                         {isDeadChannelMode && !blocked && (
                             <span className="text-[10px] font-normal opacity-80">Закрытый канал Мертвяка • живые игроки не слышат</span>
                         )}
                     </button>
-                    {!isDead && !isObserver && (
-                        <button onClick={() => { if (window.confirm(`⚠ ПОДТВЕРДИТЕ: Отметить себя (${callsign}) как УБИТОГО?`)) onDie(callsign, team); }} className="w-full py-3 bg-black border-2 border-blood text-blood font-bold tracking-widest rounded-lg active:bg-blood active:text-black transition-colors">☠ Я УБИТ (СМЕРТЬ)</button>
+                    {!isDead && !isObserver && !isWounded && (
+                        <button onClick={() => { playClick(); setDeathModalOpen(true); }} className="w-full py-3 bg-black border-2 border-blood text-blood font-bold tracking-widest rounded-lg active:bg-blood active:text-black transition-colors">🩸 Я УМЕР / СИЛЬНО РАНЕН</button>
+                    )}
+                    {deathModalOpen && (
+                        <div className="fixed inset-0 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4" style={{ zIndex: 9990 }}>
+                            <div className="w-full max-w-sm bg-hull border-2 border-blood rounded-lg shadow-[0_0_30px_rgba(255,42,42,0.4)] p-4 flex flex-col gap-3">
+                                <div className="text-center text-blood font-bold tracking-widest text-lg">🩸 ЧТО С ВАМИ?</div>
+                                <div className="text-center text-[11px] text-tactical/70 leading-relaxed">
+                                    Тяжёлое ранение: жизнь не тратится, вы лежите на месте, эфир закрыт, союзники видят ваш GPS.<br/>Смерть: минус 1 жизнь и канал Мертвяка 00.0 МГц.
+                                </div>
+                                <button
+                                    onClick={() => { playClick(); setDeathModalOpen(false); if (onWounded) onWounded(); }}
+                                    className="w-full py-4 bg-blood/20 border-2 border-blood text-blood font-bold tracking-widest rounded-lg hover:bg-blood hover:text-white transition-colors"
+                                >
+                                    🩸 Я СИЛЬНО РАНЕН
+                                </button>
+                                <button
+                                    onClick={() => { playClick(); setDeathModalOpen(false); onDie(callsign, team); }}
+                                    className="w-full py-4 bg-black border-2 border-blood text-blood font-bold tracking-widest rounded-lg hover:bg-blood hover:text-white transition-colors"
+                                >
+                                    ☠ Я УМЕР
+                                </button>
+                                <button
+                                    onClick={() => { playClick(); setDeathModalOpen(false); }}
+                                    className="w-full py-3 bg-khaki text-black font-bold tracking-widest rounded-lg hover:bg-amber transition-colors"
+                                >
+                                    ↩ НАЗАД
+                                </button>
+                            </div>
+                        </div>
                     )}
                     <div className="bg-black/40 border border-khaki rounded p-2 flex-1 min-h-[100px] overflow-y-auto text-[11px]">
                         <div className="text-amber/70 text-[10px] mb-1 tracking-widest sticky top-0 bg-black/80 backdrop-blur">
@@ -2190,7 +2281,7 @@
                             return (
                                 <div key={i} className="flex gap-2 py-0.5 border-b border-khaki/30 last:border-0">
                                     <span className="text-tactical/50 shrink-0">{m.time}</span>
-                                    <span className={`shrink-0 ${callsignClass}`}>{m.callsign}</span>
+                                    <span className={`shrink-0 ${callsignClass}`}>{getRoleIcon(m.role) && <span className="mr-1">{getRoleIcon(m.role)}</span>}{m.callsign}</span>
                                     <span className={`flex-1 ${textClass}`}>{m.text}</span>
                                 </div>
                             );
@@ -2202,7 +2293,7 @@
 
         window.scanStateGlobal = 'idle';
 
-        function MapTab({ tab, role, gps, mockGps, encKey, callsign, team, gameMode, capturePoints, markers, setMarkers, cooldownUntil, setCooldownUntil, isObserver = false, lobbyPlayers = [] }) {
+        function MapTab({ tab, role, gps, mockGps, callsign, team, gameMode, capturePoints, markers, setMarkers, cooldownUntil, setCooldownUntil, isObserver = false, lobbyPlayers = [], woundedPlayers = [], rescueTarget = null, onStartRescue }) {
             const mapRef = useRef(null);
             const mapElRef = useRef(null);
             const [mapLayer, setMapLayer] = useState('scheme');
@@ -2221,12 +2312,13 @@
             
             const teamRef = useRef(team);
             teamRef.current = team;
-            
-            const encKeyRef = useRef(encKey);
-            encKeyRef.current = encKey;
 
-            const MAX_MARKERS = (role === 'fighter' || role === 'sniper') ? 1 : 3;
-            const MARKER_LIFETIME = (role === 'fighter' || role === 'sniper') ? 60 : 120;
+            const isMedic = role === 'medic' && !isObserver;
+            const woundedLayerRef = useRef(null);
+            const [selectedWounded, setSelectedWounded] = useState(null);
+
+            const MAX_MARKERS = SINGLE_MARKER_ROLES.includes(role) ? 1 : 3;
+            const MARKER_LIFETIME = SINGLE_MARKER_ROLES.includes(role) ? 60 : 120;
             const currentGps = mockGps || gps;
 
             const alivePlayers = useMemo(() => {
@@ -2263,7 +2355,6 @@
                 api.sendEvent('sync_markers', { 
                     owner: callsign, 
                     team: teamRef.current, 
-                    encKey: encKeyRef.current, 
                     myMarkers: newMyMarkers 
                 });
                 
@@ -2289,6 +2380,7 @@
                     
                     markersLayerRef.current = L.layerGroup().addTo(map);
                     observerLayerRef.current = L.layerGroup().addTo(map);
+                    woundedLayerRef.current = L.layerGroup().addTo(map);
                     setMapReady(true);
                     
                     const container = mapElRef.current;
@@ -2344,7 +2436,7 @@
 
                 observerLayerRef.current.clearLayers();
                 alivePlayers.forEach(p => {
-                    const icon = createObserverPlayerIcon(p.callsign, p.team, p.heading, p.gps.accuracy);
+                    const icon = createObserverPlayerIcon(p.callsign, p.team, p.heading, p.gps.accuracy, p.role);
                     L.marker([p.gps.lat, p.gps.lng], {
                         icon,
                         zIndexOffset: 900
@@ -2364,6 +2456,42 @@
                 }
             }, [isObserver, tab, alivePlayers, mapReady]);
 
+            // ===== МЕДИК: маркеры 🆘 тяжелораненых союзников =====
+            const woundedWithGps = useMemo(() => {
+                if (!isMedic) return [];
+                return (woundedPlayers || []).filter(p => p && p.gps && typeof p.gps.lat === 'number' && typeof p.gps.lng === 'number');
+            }, [isMedic, woundedPlayers]);
+
+            useEffect(() => {
+                if (!mapRef.current || !woundedLayerRef.current) return;
+                woundedLayerRef.current.clearLayers();
+                if (!isMedic || tab !== 'map') return;
+                woundedWithGps.forEach(p => {
+                    const isTarget = rescueTarget === p.senderId;
+                    const ringColor = isTarget ? '#00ff41' : '#ff2a2a';
+                    const label = `${getRoleIcon(p.role) ? getRoleIcon(p.role) + ' ' : ''}${p.callsign}`;
+                    const icon = L.divIcon({
+                        className: '',
+                        html: `<div style="font-size:26px; text-align:center; filter:drop-shadow(0 0 ${isTarget ? '10px #00ff41' : '8px #ff2a2a'}); ${isTarget ? '' : 'animation:pulse-red 1.2s ease-in-out infinite;'}">🆘</div><div style="position:absolute; top:-22px; left:50%; transform:translateX(-50%); background:rgba(0,0,0,0.9); color:${ringColor}; padding:1px 6px; border-radius:3px; font-size:10px; font-weight:bold; white-space:nowrap; border:1.5px solid ${ringColor}; box-shadow:0 0 8px ${ringColor};">${isTarget ? '⚕️ ЦЕЛЬ: ' : ''}${label}</div><div style="position:absolute; top:34px; left:50%; transform:translateX(-50%); background:rgba(0,0,0,0.8); color:#ffb347; padding:0 4px; border-radius:2px; font-size:8px; white-space:nowrap;">${p.gps.lat.toFixed(5)}, ${p.gps.lng.toFixed(5)}</div>`,
+                        iconSize: [32, 32],
+                        iconAnchor: [16, 16]
+                    });
+                    const marker = L.marker([p.gps.lat, p.gps.lng], { icon, zIndexOffset: 1200 }).addTo(woundedLayerRef.current);
+                    marker.on('click', () => { playClick(); setSelectedWounded(p); });
+                    if (isTarget) {
+                        L.circle([p.gps.lat, p.gps.lng], { radius: 12, color: '#00ff41', fillColor: '#00ff41', fillOpacity: 0.15, weight: 2, dashArray: '4,4' }).addTo(woundedLayerRef.current);
+                    }
+                });
+            }, [isMedic, tab, woundedWithGps, rescueTarget, mapReady]);
+
+            // Раненый спасён/умер/пропал — обновляем или закрываем его карточку
+            useEffect(() => {
+                if (!selectedWounded) return;
+                const fresh = (woundedPlayers || []).find(p => p.senderId === selectedWounded.senderId);
+                if (!fresh) setSelectedWounded(null);
+                else if (fresh !== selectedWounded) setSelectedWounded(fresh);
+            }, [woundedPlayers, selectedWounded]);
+
             useEffect(() => {
                 if (tab !== 'map' || !mapRef.current || !markersLayerRef.current) return;
                 
@@ -2374,9 +2502,10 @@
                 markers.forEach(m => {
                     if (m.expiresAt > currentTime) {
                         const color = m.type === 'enemy' ? '#ff2a2a' : '#00ff41';
+                        const markerLabel = `${getRoleIcon(m.role) ? getRoleIcon(m.role) + ' ' : ''}${m.callsign}`;
                         const icon = L.divIcon({ 
                             className: '', 
-                            html: `<div style="background:${color}; width:12px; height:12px; border-radius:50%; border:2px solid #000; box-shadow:0 0 8px ${color};"></div><div style="position:absolute; top:-20px; left:50%; transform:translateX(-50%); background:rgba(0,0,0,0.8); color:${color}; padding:1px 4px; border-radius:2px; font-size:9px; white-space:nowrap; border:1px solid ${color}">${m.callsign}</div>`, 
+                            html: `<div style="background:${color}; width:12px; height:12px; border-radius:50%; border:2px solid #000; box-shadow:0 0 8px ${color};"></div><div style="position:absolute; top:-20px; left:50%; transform:translateX(-50%); background:rgba(0,0,0,0.8); color:${color}; padding:1px 4px; border-radius:2px; font-size:9px; white-space:nowrap; border:1px solid ${color}">${markerLabel}</div>`, 
                             iconSize: [12, 12], 
                             iconAnchor: [6, 6] 
                         });
@@ -2411,10 +2540,10 @@
                         lng: e.latlng.lng, 
                         callsign, 
                         owner: callsign, 
+                        role,
                         type: 'ally', 
                         createdAt: currentTime, 
                         expiresAt: currentTime + (MARKER_LIFETIME * 1000), 
-                        encKey: encKeyRef.current, 
                         team: teamRef.current
                     };
                     
@@ -2422,7 +2551,7 @@
                     updateMyMarkers(updatedMarkers);
                     
                     let newCooldownSeconds = 0;
-                    if (role === 'fighter' || role === 'sniper') {
+                    if (SINGLE_MARKER_ROLES.includes(role)) {
                         newCooldownSeconds = 15;
                     } else if (updatedMarkers.length >= 3) {
                         newCooldownSeconds = 10;
@@ -2542,7 +2671,41 @@
                                     {aliveStats.noGps > 0 && <span className="text-tactical/70">(+{aliveStats.noGps} без GPS)</span>}
                                 </div>
                             ) : (
-                                <div className="absolute top-2 left-2 z-[400] bg-black/70 text-[10px] text-tactical px-2 py-1 rounded border border-khaki pointer-events-none">МЕТКИ: {myCount} / {MAX_MARKERS} {isOnCooldown && `(CD: ${remainingCooldown}с)`}</div>
+                                <div className="absolute top-2 left-2 z-[400] flex flex-col gap-1 items-start pointer-events-none">
+                                    <div className="bg-black/70 text-[10px] text-tactical px-2 py-1 rounded border border-khaki">МЕТКИ: {myCount} / {MAX_MARKERS} {isOnCooldown && `(CD: ${remainingCooldown}с)`}</div>
+                                    {isMedic && (
+                                        <div className={`text-[10px] px-2 py-1 rounded border font-bold ${woundedPlayers.length > 0 ? 'bg-blood/30 border-blood text-blood' : 'bg-black/70 border-khaki text-tactical/60'}`}>
+                                            🆘 РАНЕНЫХ: {woundedPlayers.length}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+                            {isMedic && selectedWounded && (
+                                <div className={`absolute bottom-2 left-2 right-2 z-[500] bg-black/95 border-2 rounded-lg p-3 flex flex-col gap-2 ${rescueTarget === selectedWounded.senderId ? 'border-tactical shadow-[0_0_15px_rgba(0,255,65,0.4)]' : 'border-blood shadow-[0_0_15px_rgba(255,42,42,0.4)]'}`}>
+                                    <div className="flex items-start justify-between gap-2">
+                                        <div className="min-w-0">
+                                            <div className="text-blood font-bold text-sm tracking-wider truncate">🆘 {getRoleIcon(selectedWounded.role) && <span className="mr-1">{getRoleIcon(selectedWounded.role)}</span>}{selectedWounded.callsign} — ТЯЖЕЛО РАНЕН</div>
+                                            <div className="text-[10px] text-amber mt-0.5">
+                                                GPS: {selectedWounded.gps ? `${selectedWounded.gps.lat.toFixed(5)}, ${selectedWounded.gps.lng.toFixed(5)}` : 'НЕТ ДАННЫХ'}
+                                                {selectedWounded.gps && ` • КВАДРАТ: ${getGridSquare(selectedWounded.gps.lat, selectedWounded.gps.lng)}`}
+                                                {selectedWounded.gps && currentGps && ` • ${haversine(currentGps, selectedWounded.gps).toFixed(0)} м от вас`}
+                                            </div>
+                                        </div>
+                                        <button onClick={() => { playClick(); setSelectedWounded(null); }} className="px-2 py-1 bg-black/60 border border-khaki rounded text-tactical text-xs font-bold shrink-0">✕</button>
+                                    </div>
+                                    {rescueTarget === selectedWounded.senderId ? (
+                                        <div className="py-3 bg-tactical/20 border-2 border-tactical text-tactical font-bold tracking-widest rounded text-center text-sm animate-pulse">
+                                            ⚕️ ВЫ ИДЁТЕ СПАСАТЬ: {selectedWounded.callsign}
+                                        </div>
+                                    ) : (
+                                        <button
+                                            onClick={() => { playClick(); if (onStartRescue) onStartRescue(selectedWounded); }}
+                                            className="py-3 bg-tactical text-black font-bold tracking-widest rounded border-2 border-tactical hover:bg-amber hover:border-amber transition text-sm"
+                                        >
+                                            🚑 Я ИДУ СПАСАТЬ
+                                        </button>
+                                    )}
+                                </div>
                             )}
                         </div>
                     )}
@@ -2566,7 +2729,7 @@
             );
         }
 
-        function ScoutSpotTab({ gps, mockGps, callsign, encKey, team }) {
+        function ScoutSpotTab({ gps, mockGps, callsign, team }) {
             const mapRef = useRef(null);
             const mapElRef = useRef(null);
             const scanCircleRef = useRef(null);
@@ -2628,7 +2791,7 @@
                 const found = isSimulation || (Math.random() > 0.7);
                 setCooldown(45);
                 if (found) {
-                    const spotData = { lat: scanTarget.lat, lng: scanTarget.lng, radius: 25, spotter: callsign, encKey, team, timestamp: Date.now() };
+                    const spotData = { lat: scanTarget.lat, lng: scanTarget.lng, radius: 25, spotter: callsign, team, timestamp: Date.now() };
                     api.sendEvent('enemy_spotted', spotData);
                     vibrateDevice([200, 100, 200]);
                     alert(`⚠ РАЗВЕДКА ДОКЛАДЫВАЕТ: Враг засечён в квадрате ${getGridSquare(spotData.lat, spotData.lng)}!`);
@@ -2675,7 +2838,7 @@
             );
         }
 
-        function SniperScopeTab({ callsign, encKey, onSniperKill, sniperCooldown, team }) {
+        function SniperScopeTab({ callsign, onSniperKill, sniperCooldown, team }) {
             const [target, setTarget] = useState('');
             const [knownTargets] = useState(['ГРАНИТ-1', 'ОРЕЛ-3', 'ШУМ-2', 'ВРАГ-Alpha']);
             const handleFire = () => {
@@ -3287,6 +3450,48 @@
             );
         }
 
+        // ===== МЕДИК: панель раненых (режим без карты) =====
+        function MedicAidTab({ gps, mockGps, woundedPlayers = [], rescueTarget = null, onStartRescue }) {
+            const currentGps = mockGps || gps;
+            return (
+                <div className="h-full flex flex-col p-3 gap-3 overflow-y-auto">
+                    <div className="bg-blood/15 border-2 border-blood rounded-lg px-3 py-2 text-center shrink-0">
+                        <div className="text-blood font-bold tracking-widest text-sm">⚕️ ПАНЕЛЬ РАНЕНЫХ (МЕДИК)</div>
+                        <div className="text-[10px] text-tactical/70 mt-0.5">Тяжелораненые союзники вашей команды • GPS обновляется автоматически</div>
+                    </div>
+                    {woundedPlayers.length === 0 ? (
+                        <div className="flex-1 flex items-center justify-center bg-black/40 border border-khaki rounded-lg text-tactical/60 text-sm font-bold tracking-widest p-6 text-center">
+                            ✅ РАНЕНЫХ НЕТ — ВСЕ В СТРОЮ
+                        </div>
+                    ) : (
+                        <div className="flex flex-col gap-2">
+                            {woundedPlayers.map(p => {
+                                const isTarget = rescueTarget === p.senderId;
+                                return (
+                                    <div key={p.senderId} className={`border-2 rounded-lg p-3 flex flex-col gap-2 ${isTarget ? 'border-tactical bg-tactical/10' : 'border-blood bg-blood/10'}`}>
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className="text-blood font-bold text-sm truncate">🆘 {getRoleIcon(p.role) && <span className="mr-1">{getRoleIcon(p.role)}</span>}{p.callsign}</span>
+                                            <span className="text-[9px] bg-blood text-white px-1.5 py-0.5 rounded font-bold shrink-0">ТЯЖЁЛО РАНЕН</span>
+                                        </div>
+                                        <div className="text-[10px] text-amber">
+                                            GPS: {p.gps ? `${p.gps.lat.toFixed(5)}, ${p.gps.lng.toFixed(5)}` : 'НЕТ ДАННЫХ'}
+                                            {p.gps && ` • КВАДРАТ: ${getGridSquare(p.gps.lat, p.gps.lng)}`}
+                                            {p.gps && currentGps && ` • ${haversine(currentGps, p.gps).toFixed(0)} м от вас`}
+                                        </div>
+                                        {isTarget ? (
+                                            <div className="py-2.5 bg-tactical/20 border border-tactical text-tactical font-bold tracking-widest rounded text-center text-xs animate-pulse">⚕️ ВЫ ИДЁТЕ СПАСАТЬ</div>
+                                        ) : (
+                                            <button onClick={() => { playClick(); if (onStartRescue) onStartRescue(p); }} className="py-2.5 bg-tactical text-black font-bold tracking-widest rounded border-2 border-tactical hover:bg-amber hover:border-amber transition text-xs">🚑 Я ИДУ СПАСАТЬ</button>
+                                        )}
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
+                </div>
+            );
+        }
+
         function MatchEndScreen({ winnerTeam, matchEndReason, scoreBlue, scoreRed, eventVolume = 0.8, onReturnToLobby }) {
             const audioRef = useRef(null);
             const [isMuted, setIsMuted] = useState(false);
@@ -3422,9 +3627,8 @@
             const [isMatchStarted, setIsMatchStarted] = useState(savedState?.isMatchStarted || false);
             
             const [tab, setTab] = useState('radio');
-            const [role, setRole] = useState(savedState?.role || 'fighter');
+            const [role, setRole] = useState(normalizeRole(savedState?.role || 'assault'));
             const [team, setTeam] = useState(savedState?.team || null);
-            const [encKey, setEncKey] = useState('');
             
             const [radioFormat, setRadioFormat] = useState(savedState?.radioFormat || 'map');
             const [gameMode, setGameMode] = useState(savedState?.gameMode || 'tdm');
@@ -3455,6 +3659,9 @@
             const gps = useGPS();
             const [mockGps, setMockGps] = useState(null);
             const [isDead, setIsDead] = useState(savedState?.isDead || false);
+            const [isWounded, setIsWounded] = useState(savedState?.isWounded || false);
+            const [incomingRescue, setIncomingRescue] = useState(null);
+            const [rescueTarget, setRescueTarget] = useState(null);
             const [jamming, setJamming] = useState({ active: false, mode: null });
             const [concussed, setConcussed] = useState(false);
             const [log, setLog] = useState([]);
@@ -3541,9 +3748,9 @@
 
             const teamRef = useRef(team);
             teamRef.current = team;
-            
-            const encKeyRef = useRef(encKey);
-            encKeyRef.current = encKey;
+
+            const isWoundedRef = useRef(isWounded);
+            isWoundedRef.current = isWounded;
 
             const isDeadRef = useRef(isDead);
             isDeadRef.current = isDead;
@@ -3596,13 +3803,16 @@
                     const stateToSave = {
                         callsign, roomCode, isHost, role, team, screen, isMatchStarted,
                         radioFormat, gameMode, lifeType, livesCount, capturePoints,
-                        personalLives, teamLivesBlue, teamLivesRed, isDead, roundDuration
+                        personalLives, teamLivesBlue, teamLivesRed, isDead, isWounded, roundDuration
                     };
                     localStorage.setItem(STORAGE_KEY, JSON.stringify(stateToSave));
                 } else {
                     localStorage.removeItem(STORAGE_KEY);
                 }
-            }, [callsign, roomCode, isHost, role, team, screen, isMatchStarted, radioFormat, gameMode, lifeType, livesCount, capturePoints, personalLives, teamLivesBlue, teamLivesRed, isDead, roundDuration]);
+            }, [callsign, roomCode, isHost, role, team, screen, isMatchStarted, radioFormat, gameMode, lifeType, livesCount, capturePoints, personalLives, teamLivesBlue, teamLivesRed, isDead, isWounded, roundDuration]);
+
+            const lobbyPlayersRef = useRef(lobbyPlayers);
+            lobbyPlayersRef.current = lobbyPlayers;
 
             const latestPresenceRef = useRef({});
             useEffect(() => {
@@ -3613,12 +3823,13 @@
                     role,
                     isHost,
                     isDead,
+                    isWounded,
                     isEliminated,
                     matchStarted: matchStartedRef.current,
                     settings: { radioFormat, gameMode, lifeType, livesCount, roundDuration },
                     capturePoints
                 };
-            }, [callsign, team, role, isHost, isDead, isEliminated, radioFormat, gameMode, lifeType, livesCount, capturePoints, roundDuration]);
+            }, [callsign, team, role, isHost, isDead, isWounded, isEliminated, radioFormat, gameMode, lifeType, livesCount, capturePoints, roundDuration]);
 
             useEffect(() => {
                 if (roomCode) {
@@ -3680,6 +3891,9 @@
                 setTeamScoreRed(0);
                 setIsRoundMenuOpen(false);
                 setIsDead(false);
+                setIsWounded(false);
+                setIncomingRescue(null);
+                setRescueTarget(null);
                 setMarkers([]);
                 setLog([]);
                 setJamStatus('idle');
@@ -3724,6 +3938,9 @@
                     setWinnerTeam(null);
                     setMatchEndReason(null);
                     setIsDead(false);
+                    setIsWounded(false);
+                    setIncomingRescue(null);
+                    setRescueTarget(null);
                     setJamStatus('idle');
                     setJamTimer(0);
                     setScanStatus('idle');
@@ -3749,6 +3966,9 @@
                     setTeamScoreRed(0);
                     setIsRoundMenuOpen(false);
                     setIsDead(false);
+                    setIsWounded(false);
+                    setIncomingRescue(null);
+                    setRescueTarget(null);
                     setMarkers([]);
                     setLog([]);
                     setJamStatus('idle');
@@ -3792,6 +4012,7 @@
                     api.sendEvent('presence', {
                         ...latestPresenceRef.current,
                         isDead: isDeadRef.current,
+                        isWounded: isWoundedRef.current,
                         isEliminated: isEliminatedRef.current,
                         gps: pos && typeof pos.lat === 'number' && typeof pos.lng === 'number'
                             ? { lat: pos.lat, lng: pos.lng, accuracy: Number(pos.accuracy) || 10 }
@@ -3833,6 +4054,7 @@
                 api.sendEvent('presence', {
                     ...latestPresenceRef.current,
                     isDead,
+                    isWounded,
                     isEliminated,
                     gps: pos && typeof pos.lat === 'number' && typeof pos.lng === 'number'
                         ? { lat: pos.lat, lng: pos.lng, accuracy: Number(pos.accuracy) || 10 }
@@ -3840,7 +4062,7 @@
                     heading: presenceHeadingRef.current,
                     lastSeen: Date.now()
                 });
-            }, [isDead, isEliminated, team, callsign, role, hasMockGps, roomCode, screen]);
+            }, [isDead, isWounded, isEliminated, team, callsign, role, hasMockGps, roomCode, screen]);
 
             useEffect(() => {
                 const unsubPresence = api.subscribe('presence', (data) => {
@@ -3873,7 +4095,6 @@
                 
                 const unsubMarkers = api.subscribe('sync_markers', (data) => {
                     if (data.team !== teamRef.current) return;
-                    if (data.encKey !== encKeyRef.current) return;
                     
                     setMarkers(prev => {
                         const filtered = prev.filter(m => m.owner !== data.owner);
@@ -3884,8 +4105,12 @@
                 });
 
                 const unsubCasualty = api.subscribe('casualty', (data) => {
-                    const alertMsg = { time: new Date().toTimeString().slice(0, 5), callsign: 'СИСТЕМА', text: `ПОТЕРЯ БОЙЦА! Убит игрок: ${data.callsign}`, type: 'alert', category: 'casualty', team: data.team, timestamp: Date.now() };
+                    const deadIcon = getRoleIcon(data.role);
+                    const alertMsg = { time: new Date().toTimeString().slice(0, 5), callsign: 'СИСТЕМА', text: `ПОТЕРЯ БОЙЦА! Убит игрок: ${deadIcon ? deadIcon + ' ' : ''}${data.callsign}`, type: 'alert', category: 'casualty', team: data.team, timestamp: Date.now() };
                     setLog(prev => [alertMsg, ...prev]);
+                    if (data.senderId) {
+                        setLobbyPlayers(prev => prev.map(p => p.senderId === data.senderId ? { ...p, isWounded: false, isDead: true } : p));
+                    }
                     if (data.lifeType === 'personal') {
                         if (data.team === 'blue') {
                             setTeamScoreRed(prev => prev + 1);
@@ -3914,12 +4139,43 @@
                     }
                 });
                 const unsubSniper = api.subscribe('sniper_kill', (data) => {
-                    const alertMsg = { time: new Date().toTimeString().slice(0, 5), callsign: 'СНАЙПЕР', text: `Внимание! Снайпер ${data.sniper} тихо устранил цель: ${data.target}!`, type: 'alert', category: 'sniper', team: data.team, timestamp: Date.now() };
+                    const targetPlayer = (lobbyPlayersRef.current || []).find(p => p.callsign === data.target);
+                    const targetIcon = getRoleIcon(data.targetRole || targetPlayer?.role);
+                    const alertMsg = { time: new Date().toTimeString().slice(0, 5), callsign: 'СНАЙПЕР', text: `Внимание! Снайпер 🎯 ${data.sniper} тихо устранил цель: ${targetIcon ? targetIcon + ' ' : ''}${data.target}!`, type: 'alert', category: 'sniper', team: data.team, timestamp: Date.now() };
                     setLog(prev => [alertMsg, ...prev]);
-                    if (data.target === callsign) { playDeathSound(); vibrateDevice([200, 100, 200]); setIsDead(true); }
+                    if (data.target === callsign) { playDeathSound(); vibrateDevice([200, 100, 200]); setIsDead(true); setIsWounded(false); setIncomingRescue(null); }
                     if (data.sniper === callsign) setSniperCooldown(30);
                 });
                 const unsubJam = api.subscribe('jamming', (state) => setJamming(state));
+
+                // ===== РАНЕНИЕ / СПАСЕНИЕ =====
+                const unsubWounded = api.subscribe('player_wounded', (data) => {
+                    if (!data || data.team !== teamRef.current) return;
+                    setLobbyPlayers(prev => prev.map(p => p.senderId === data.senderId ? { ...p, isWounded: true, gps: data.gps || p.gps } : p));
+                    const wIcon = getRoleIcon(data.role);
+                    const gridTxt = data.gps ? ` Квадрат ${getGridSquare(data.gps.lat, data.gps.lng)}.` : '';
+                    const alertMsg = { time: new Date().toTimeString().slice(0, 5), callsign: 'СИСТЕМА', text: `🩸 ${wIcon ? wIcon + ' ' : ''}${data.callsign} ТЯЖЕЛО РАНЕН! Нужен медик!${gridTxt}`, type: 'alert', category: 'casualty', team: data.team, timestamp: Date.now() };
+                    setLog(prev => [alertMsg, ...prev]);
+                });
+
+                const unsubRescued = api.subscribe('player_rescued', (data) => {
+                    if (!data) return;
+                    setLobbyPlayers(prev => prev.map(p => p.senderId === data.senderId ? { ...p, isWounded: false } : p));
+                    setRescueTarget(prev => (prev === data.senderId ? null : prev));
+                    if (data.team === teamRef.current) {
+                        const rIcon = getRoleIcon(data.role);
+                        const alertMsg = { time: new Date().toTimeString().slice(0, 5), callsign: 'СИСТЕМА', text: `🚑 ${rIcon ? rIcon + ' ' : ''}${data.callsign} спасён и вернулся в строй!`, type: 'alert', category: 'rescue', team: data.team, timestamp: Date.now() };
+                        setLog(prev => [alertMsg, ...prev]);
+                    }
+                });
+
+                const unsubMedicRescue = api.subscribe('medic_rescue', (data) => {
+                    if (!data || data.targetSenderId !== mySenderId) return;
+                    if (!isWoundedRef.current) return;
+                    setIncomingRescue(data.medicCallsign || 'МЕДИК');
+                    playRescueSignal();
+                    vibrateDevice([200, 100, 200, 100, 400]);
+                });
                 
                 return () => { 
                     unsubPresence(); 
@@ -3930,6 +4186,9 @@
                     unsubTeamLife(); 
                     unsubSniper(); 
                     unsubJam(); 
+                    unsubWounded();
+                    unsubRescued();
+                    unsubMedicRescue();
                 };
             }, [callsign, screen, isMatchStarted]);
 
@@ -3958,18 +4217,18 @@
 
             useEffect(() => {
                 if (radioFormat === 'no_map' && role === 'scout') {
-                    setRole('fighter');
+                    setRole('assault');
                 }
             }, [radioFormat, role]);
 
             // Трансляция состояния РЭБ по MQTT
             useEffect(() => {
                 if (jamStatus === 'active') {
-                    api.sendEvent('jamming', { active: true, mode: 'all', encKey, team });
+                    api.sendEvent('jamming', { active: true, mode: 'all', team });
                 } else {
-                    api.sendEvent('jamming', { active: false, mode: null, encKey, team });
+                    api.sendEvent('jamming', { active: false, mode: null, team });
                 }
-            }, [jamStatus, encKey, team]);
+            }, [jamStatus, team]);
 
             // Глобальный таймер РЭБ (1 раз в секунду, не сбрасывается при смене вкладок)
             useEffect(() => {
@@ -4051,6 +4310,9 @@
                 setTeamScoreRed(0);
                 setIsRoundMenuOpen(false);
                 setIsDead(false);
+                setIsWounded(false);
+                setIncomingRescue(null);
+                setRescueTarget(null);
                 setMarkers([]);
                 setRxCount(0);
                 setJamStatus('idle');
@@ -4096,6 +4358,9 @@
                 setWinnerTeam(null);
                 setMatchEndReason(null);
                 setIsDead(false);
+                setIsWounded(false);
+                setIncomingRescue(null);
+                setRescueTarget(null);
                 setJamStatus('idle');
                 setJamTimer(0);
                 setScanStatus('idle');
@@ -4111,22 +4376,93 @@
 
             const handleDeath = useCallback((deadCallsign, deadTeam) => {
                 playDeathSound();
+                setIsWounded(false);
+                setIncomingRescue(null);
                 if (lifeType === 'personal') {
                     const newLives = personalLives === 'inf' ? 'inf' : personalLives - 1;
                     if (deadCallsign === callsign) {
                         setPersonalLives(newLives);
                         setIsDead(true);
                     }
-                    api.sendEvent('casualty', { callsign: deadCallsign, team: deadTeam, lifeType: 'personal', newLives: deadCallsign === callsign ? newLives : null });
+                    api.sendEvent('casualty', { senderId: mySenderId, callsign: deadCallsign, team: deadTeam, role, lifeType: 'personal', newLives: deadCallsign === callsign ? newLives : null });
                 } else {
                     api.sendEvent('team_life_lost', { team: deadTeam });
                     if (deadCallsign === callsign) setIsDead(true);
                 }
-            }, [callsign, lifeType, personalLives]);
+            }, [callsign, lifeType, personalLives, role]);
 
             const handleSniperKill = useCallback((sniperName, targetName, sniperTeam) => {
-                api.sendEvent('sniper_kill', { sniper: sniperName, target: targetName, team: sniperTeam });
+                const targetPlayer = (lobbyPlayersRef.current || []).find(p => p.callsign === targetName);
+                api.sendEvent('sniper_kill', { sniper: sniperName, target: targetName, team: sniperTeam, sniperRole: 'sniper', targetRole: targetPlayer?.role || null });
             }, []);
+
+            // ===== ТЯЖЁЛОЕ РАНЕНИЕ И СПАСЕНИЕ =====
+            const handleWounded = useCallback(() => {
+                playSiren(1.5);
+                vibrateDevice([300, 100, 300]);
+                setIsWounded(true);
+                setIncomingRescue(null);
+                const pos = presenceGpsRef.current;
+                api.sendEvent('player_wounded', {
+                    senderId: mySenderId,
+                    callsign,
+                    team,
+                    role,
+                    gps: pos && typeof pos.lat === 'number' && typeof pos.lng === 'number'
+                        ? { lat: pos.lat, lng: pos.lng, accuracy: Number(pos.accuracy) || 10 }
+                        : null
+                });
+            }, [callsign, team, role]);
+
+            const handleRescued = useCallback(() => {
+                playRoger();
+                playStartSound();
+                setIsWounded(false);
+                setIncomingRescue(null);
+                api.sendEvent('player_rescued', { senderId: mySenderId, callsign, team, role });
+            }, [callsign, team, role]);
+
+            const handleWoundedDeath = useCallback(() => {
+                setIsWounded(false);
+                setIncomingRescue(null);
+                handleDeath(callsign, team);
+            }, [callsign, team, handleDeath]);
+
+            const handleStartRescue = useCallback((target) => {
+                if (!target) return;
+                playRoger();
+                setRescueTarget(target.senderId);
+                api.sendEvent('medic_rescue', {
+                    targetSenderId: target.senderId,
+                    targetCallsign: target.callsign,
+                    medicCallsign: callsign,
+                    medicSenderId: mySenderId,
+                    team
+                });
+            }, [callsign, team]);
+
+            // Список тяжелораненых союзников для Медика
+            const woundedAllies = useMemo(() => {
+                if (role !== 'medic' || isObserver || isDead) return [];
+                return (lobbyPlayers || []).filter(p =>
+                    p && p.senderId !== mySenderId &&
+                    p.team === team &&
+                    p.isWounded === true &&
+                    !p.isDead && !p.isEliminated
+                );
+            }, [lobbyPlayers, role, team, isObserver, isDead]);
+
+            // Цель спасения спаслась/погибла/вышла — сбрасываем подсветку
+            useEffect(() => {
+                if (!rescueTarget) return;
+                const stillWounded = (lobbyPlayers || []).some(p => p.senderId === rescueTarget && p.isWounded && !p.isDead && !p.isEliminated);
+                if (!stillWounded) setRescueTarget(null);
+            }, [lobbyPlayers, rescueTarget]);
+
+            // Ранение снято — плашка «медик идёт спасать» больше не нужна
+            useEffect(() => {
+                if (!isWounded) setIncomingRescue(null);
+            }, [isWounded]);
 
             const openClassSelection = () => {
                 setPreviousScreen(screen);
@@ -4144,17 +4480,20 @@
             };
 
             const allTabs = [
-                { id: 'radio', label: 'РАЦИЯ', icon: '📻', allowed: ['fighter', 'scout', 'sniper', 'radio'] },
-                { id: 'map', label: 'КАРТА', icon: '🗺️', allowed: ['fighter', 'scout', 'sniper', 'radio'] },
+                { id: 'radio', label: 'РАЦИЯ', icon: '📻', allowed: ALL_ROLE_IDS },
+                { id: 'map', label: 'КАРТА', icon: '🗺️', allowed: ALL_ROLE_IDS },
+                { id: 'medic_aid', label: 'РАНЕНЫЕ', icon: '🚑', allowed: ['medic'] },
                 { id: 'scout_spot', label: 'БИНОКЛЬ', icon: '🔭', allowed: ['scout'] },
                 { id: 'sniper_scope', label: 'ПРИЦЕЛ', icon: '🎯', allowed: ['sniper'] },
-                { id: 'jamming', label: 'РЭБ / СКАН', icon: '📡', allowed: ['radio'] },
-                { id: 'arty', label: 'АРТА', icon: '💥', allowed: ['radio'] }
+                { id: 'jamming', label: 'РЭБ / СКАН', icon: '📡', allowed: ['signalman'] },
+                { id: 'arty', label: 'АРТА', icon: '💥', allowed: ['signalman'] }
             ];
             
             const visibleTabs = allTabs.filter(t => {
                 if (isObserver) return t.id === 'radio' || t.id === 'map';
                 if (t.id === 'map' && radioFormat === 'no_map') return false;
+                // Панель раненых Медика — отдельная вкладка в режиме без карты
+                if (t.id === 'medic_aid' && radioFormat !== 'no_map') return false;
                 return t.allowed.includes(role);
             });
             
@@ -4301,7 +4640,7 @@
                                 <div className="min-w-0">
                                     <div className="text-blood font-bold tracking-widest text-xs sm:text-sm truncate">ВЫ УБИТЫ • ОЖИДАНИЕ РЕСПАВНА</div>
                                     <div className="text-[10px] text-amber truncate">
-                                        {callsign}
+                                        {getRoleIcon(role) && <span className="mr-1">{getRoleIcon(role)}</span>}{callsign}
                                         {lifeType === 'personal' && ` • ЖИЗНЕЙ: ${personalLives === 'inf' ? '∞' : personalLives}`}
                                         {lifeType === 'team' && ` • 🔵 ${teamLivesBlue === 'inf' ? '∞' : teamLivesBlue} | 🔴 ${teamLivesRed === 'inf' ? '∞' : teamLivesRed}`}
                                     </div>
@@ -4318,7 +4657,7 @@
                             <RadioTab
                                 gps={gps} mockGps={mockGps} jamming={jamming} concussed={concussed}
                                 callsign={callsign} isDead={true} isEliminated={false} isObserver={false}
-                                onDie={handleDeath} externalLog={log} role={role} encKey={encKey} team={team}
+                                onDie={handleDeath} externalLog={log} role={role} team={team}
                                 voiceVolume={appSettings.voiceVolume}
                                 hardwarePtt={appSettings.hardwarePtt}
                                 settingsOpen={isSettingsOpen}
@@ -4333,8 +4672,8 @@
                     <StatusBar 
                         gps={gps} mockGps={mockGps} setMockGps={setMockGps}
                         callsign={callsign} role={role} roles={ROLES_DATA} 
-                        encKey={encKey} setEncKey={setEncKey} 
                         team={team} gameMode={gameMode} 
+                        isWounded={isWounded}
                         onOpenMenu={handleMenuClick}
                         onOpenSettings={openSettings}
                         onOpenClasses={openClassSelection} 
@@ -4344,12 +4683,35 @@
                         matchStartTime={matchStartTime}
                         isObserver={isObserver}
                     />
+                    {isWounded && !isDead && !isObserver && (
+                        <div className="bg-blood/20 border-b-2 border-blood px-3 py-2 flex flex-col gap-2 shrink-0">
+                            {incomingRescue && (
+                                <div className="relative bg-tactical text-black rounded-lg px-4 py-4 text-center font-bold text-lg sm:text-xl leading-snug animate-pulse shadow-[0_0_30px_#00ff41] border-2 border-white">
+                                    ⚕️ Медик {incomingRescue} идёт тебя спасать!
+                                    <button onClick={() => { playClick(); setIncomingRescue(null); }} className="absolute top-1 right-1 px-2 py-0.5 bg-black/30 text-black rounded text-xs font-bold" title="Скрыть">✕</button>
+                                </div>
+                            )}
+                            <div className="text-center">
+                                <div className="text-blood font-bold tracking-widest text-sm">🩸 ВЫ ТЯЖЕЛО РАНЕНЫ • ЛЕЖИТЕ НА МЕСТЕ</div>
+                                <div className="text-[10px] text-amber/90 mt-0.5">Жизнь не потрачена • Передача в эфир заблокирована • GPS и статус ранения передаются союзникам</div>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <button onClick={handleRescued} className="py-3 bg-tactical text-black font-bold tracking-widest rounded-lg border-2 border-tactical hover:bg-amber hover:border-amber transition text-xs sm:text-sm">
+                                    🚑 МЕНЯ СПАСЛИ (В БОЮ)
+                                </button>
+                                <button onClick={handleWoundedDeath} className="py-3 bg-black border-2 border-blood text-blood font-bold tracking-widest rounded-lg hover:bg-blood hover:text-white transition text-xs sm:text-sm">
+                                    ☠ ДОБИЛИ / ИСТЁК КРОВЬЮ
+                                </button>
+                            </div>
+                        </div>
+                    )}
                     <main className="flex-1 overflow-hidden relative">
                         <div className={tab === 'radio' ? 'h-full' : 'hidden'}>
                             <RadioTab
                                 gps={gps} mockGps={mockGps} jamming={jamming} concussed={concussed}
                                 callsign={callsign} isDead={isDead} isEliminated={isEliminated} isObserver={isObserver}
-                                onDie={handleDeath} externalLog={log} role={role} encKey={encKey} team={team}
+                                isWounded={isWounded} onWounded={handleWounded}
+                                onDie={handleDeath} externalLog={log} role={role} team={team}
                                 voiceVolume={appSettings.voiceVolume}
                                 hardwarePtt={appSettings.hardwarePtt}
                                 settingsOpen={isSettingsOpen}
@@ -4361,9 +4723,10 @@
                                 setListenDead={setListenDead}
                             />
                         </div>
-                        {tab === 'map' && <MapTab tab={tab} role={role} gps={gps} mockGps={mockGps} encKey={encKey} callsign={callsign} team={team} gameMode={gameMode} capturePoints={capturePoints} markers={markers} setMarkers={setMarkers} cooldownUntil={cooldownUntil} setCooldownUntil={setCooldownUntil} isObserver={isObserver} lobbyPlayers={lobbyPlayers} />}
-                        {!isObserver && tab === 'scout_spot' && <ScoutSpotTab gps={gps} mockGps={mockGps} callsign={callsign} encKey={encKey} team={team} />}
-                        {!isObserver && tab === 'sniper_scope' && <SniperScopeTab callsign={callsign} encKey={encKey} onSniperKill={handleSniperKill} sniperCooldown={sniperCooldown} team={team} />}
+                        {tab === 'map' && <MapTab tab={tab} role={role} gps={gps} mockGps={mockGps} callsign={callsign} team={team} gameMode={gameMode} capturePoints={capturePoints} markers={markers} setMarkers={setMarkers} cooldownUntil={cooldownUntil} setCooldownUntil={setCooldownUntil} isObserver={isObserver} lobbyPlayers={lobbyPlayers} woundedPlayers={woundedAllies} rescueTarget={rescueTarget} onStartRescue={handleStartRescue} />}
+                        {!isObserver && tab === 'medic_aid' && <MedicAidTab gps={gps} mockGps={mockGps} woundedPlayers={woundedAllies} rescueTarget={rescueTarget} onStartRescue={handleStartRescue} />}
+                        {!isObserver && tab === 'scout_spot' && <ScoutSpotTab gps={gps} mockGps={mockGps} callsign={callsign} team={team} />}
+                        {!isObserver && tab === 'sniper_scope' && <SniperScopeTab callsign={callsign} onSniperKill={handleSniperKill} sniperCooldown={sniperCooldown} team={team} />}
                         {!isObserver && tab === 'jamming' && <JammingTab jamStatus={jamStatus} setJamStatus={setJamStatus} jamTimer={jamTimer} setJamTimer={setJamTimer} scanStatus={scanStatus} setScanStatus={setScanStatus} scanTimer={scanTimer} setScanTimer={setScanTimer} />}
                         {!isObserver && tab === 'arty' && <ArtilleryTab gps={gps} mockGps={mockGps} setConcussed={setConcussed} team={team} />}
                     </main>
